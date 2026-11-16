@@ -1,0 +1,4 @@
+# dsh-session-manager bundle patch：挂载插件自身
+- insert:
+    - id: session-manager
+      name: 'dsh-session-manager'
