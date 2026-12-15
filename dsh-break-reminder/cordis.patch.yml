@@ -1,0 +1,5 @@
+# dsh-break-reminder bundle patch: mount the plugin row. The Host half is an
+# empty apply(); the Client half owns the timer widget and the reminder.
+- insert:
+    - id: dsh-break-reminder
+      name: 'dsh-break-reminder'
