@@ -1,0 +1,2 @@
+# Installed dependencies are never committed: reinstall from the lockfiles.
+node_modules/

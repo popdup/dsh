@@ -1,0 +1,21 @@
+{
+ "title": "The Dbackup line on Proxmox VE",
+ "checked": "Every reachable state checked (8 states, 24 with their data, 28 steps). All 3 rules hold.",
+ "rules": [
+  {
+   "rule": "Every step can happen, and none is a dead end",
+   "says": "Each of the 8 states is reached from the start, every step can fire, and no state leaves you stuck.",
+   "path": "Holds on every path."
+  },
+  {
+   "rule": "No unverified backup on the shelf",
+   "says": "A package that failed the integrity check never lands in the repository.",
+   "path": "Take away the integrity fine guard and it breaks in 6 steps: a corrupted chunk, next stop, next stop, next stop, next stop, look."
+  },
+  {
+   "rule": "No unverified restore",
+   "says": "The restored VM comes from a verified package. At most 3 VMs share one repository.",
+   "path": "Take away the integrity fine guard and it breaks in 7 steps: a corrupted chunk, next stop, next stop, next stop, next stop, look, restore it."
+  }
+ ]
+}

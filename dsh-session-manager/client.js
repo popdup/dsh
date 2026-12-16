@@ -6,7 +6,7 @@ window.__ModuleLoader__.load({
   id: 'dsh-session-manager',
   factory(require) {
     const React = require('react');
-    const { useState, useEffect, useMemo, useCallback } = React;
+    const { useState, useEffect, useMemo, useCallback, useRef } = React;
     const h = React.createElement;
 
     const API = '/api-session-manager';
@@ -81,6 +81,16 @@ window.__ModuleLoader__.load({
       }).then((res) => res.json());
     }
 
+    // A running Host half keeps the actions it had when the app started. When
+    // a newer client asks for `detail` / `move` before a restart, say so
+    // instead of surfacing the raw "unknown action" text.
+    function explainHostError(message) {
+      const text = typeof message === 'string' ? message : String(message ?? '');
+      return text.includes('unknown action')
+        ? 'Host 半已更新，重启 DeepSeek Harness 后可用'
+        : text;
+    }
+
     function useSessionList(tick) {
       const [state, setState] = useState({ loading: true, error: null, value: null });
       useEffect(() => {
@@ -90,14 +100,32 @@ window.__ModuleLoader__.load({
           .then((payload) => {
             if (!alive) return;
             if (payload && payload.ok) setState({ loading: false, error: null, value: payload.value });
-            else setState({ loading: false, error: (payload && payload.error) || 'unknown error', value: null });
+            else setState({ loading: false, error: explainHostError((payload && payload.error) || 'unknown error'), value: null });
           })
           .catch((error) => {
             if (alive) setState({ loading: false, error: String(error && error.message ? error.message : error), value: null });
           });
         return () => { alive = false; };
       }, [tick]);
-      return state;
+
+      // Full-log fallback titles are deliberately separate from the initial
+      // list. This keeps first paint independent of history size.
+      const hydrate = useCallback((ids) => {
+        if (!Array.isArray(ids) || ids.length === 0) return;
+        postApi({ action: 'metadata', ids }).then((payload) => {
+          if (!payload?.ok || !Array.isArray(payload.value?.items)) return;
+          const byId = new Map(payload.value.items.map((item) => [item.id, item]));
+          setState((prev) => {
+            if (!prev.value?.items) return prev;
+            const items = prev.value.items.map((row) => {
+              const item = byId.get(row.id);
+              return item ? { ...row, ...item, updatedAt: item.updatedAt ?? row.updatedAt } : row;
+            });
+            return { ...prev, value: { ...prev.value, items } };
+          });
+        }).catch(() => { /* background enrichment is best effort */ });
+      }, []);
+      return { ...state, hydrate };
     }
 
     // ---- styles (scoped, theme-aware) ----
@@ -165,6 +193,12 @@ window.__ModuleLoader__.load({
       .dsm-group-row td { background: color-mix(in srgb, #6366f1 6%, var(--dsw-alias-bg-layer-2)); padding: 5px 12px; }
       .dsm-group-name { display: inline-flex; align-items: baseline; gap: 8px; font-weight: 650; font-size: 12px; color: #4f6ef7; }
       .dsm-group-n { color: var(--dsw-alias-label-secondary); font-weight: 400; font-size: 11px; font-variant-numeric: tabular-nums; }
+      .dsm-group-row.dsm-drop-target td { background: color-mix(in srgb, #3b82f6 16%, var(--dsw-alias-bg-layer-2)); box-shadow: inset 0 0 0 2px #3b82f6; }
+      .dsm-group-row.dsm-drop-target .dsm-group-name { color: #2563eb; }
+      .dsm-table tbody tr.dsm-row-dragging { opacity: .45; }
+      .dsm-table tbody tr.dsm-row-droppable { box-shadow: inset 0 0 0 2px color-mix(in srgb, #3b82f6 55%, transparent); }
+      .dsm-drag-hint { display: flex; align-items: center; gap: 8px; border: 1px dashed color-mix(in srgb, #3b82f6 55%, transparent); background: color-mix(in srgb, #3b82f6 8%, transparent); border-radius: 10px; padding: 6px 12px; color: #2563eb; font-size: 12px; }
+      .dsm-table tbody tr.dsm-row-clickable { cursor: pointer; }
       .dsm-title-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
       .dsm-run-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #10b981; box-shadow: 0 0 0 3px color-mix(in srgb, #10b981 22%, transparent); animation: dsm-pulse 1.6s ease-in-out infinite; }
       @keyframes dsm-pulse { 0%, 100% { opacity: 1; box-shadow: 0 0 0 3px color-mix(in srgb, #10b981 22%, transparent); } 50% { opacity: .55; box-shadow: 0 0 0 6px color-mix(in srgb, #10b981 8%, transparent); } }
@@ -194,6 +228,44 @@ window.__ModuleLoader__.load({
       .dsm-spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--dsw-alias-border-l2); border-top-color: var(--dsw-alias-brand-primary, #3b82f6); border-radius: 50%; animation: dsm-rotate .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
       @keyframes dsm-rotate { to { transform: rotate(360deg); } }
       .dsm-cb { accent-color: var(--dsw-alias-brand-primary, #3b82f6); cursor: pointer; }
+
+      /* ---- briefing view ---- */
+      .dsm-back { font: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); border-radius: 8px; padding: 3px 12px 3px 9px; font-size: 12px; }
+      .dsm-back:hover { background: var(--dsw-alias-interactive-bg-hover); border-color: var(--dsw-alias-border-l4, var(--dsw-alias-border-l2)); }
+      .dsm-brief-head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+      .dsm-brief-head-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 320px; }
+      .dsm-brief-title { margin: 0; font-size: 18px; font-weight: 700; line-height: 26px; overflow-wrap: anywhere; }
+      .dsm-brief-sub { color: var(--dsw-alias-label-tertiary); font-size: 11px; font-family: var(--ds-font-family-code, ui-monospace, Menlo, monospace); overflow-wrap: anywhere; }
+      .dsm-brief-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+      .dsm-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+      .dsm-meta-item { border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); border-radius: 10px; padding: 8px 12px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+      .dsm-meta-item span { color: var(--dsw-alias-label-secondary); font-size: 11px; }
+      .dsm-meta-item b { font-weight: 600; font-size: 12.5px; overflow-wrap: anywhere; }
+      .dsm-meta-item code { font-family: var(--ds-font-family-code, ui-monospace, Menlo, monospace); font-size: 11.5px; font-weight: 500; overflow-wrap: anywhere; }
+      .dsm-kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
+      .dsm-kpi-item { border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); border-radius: 10px; padding: 8px 12px; display: flex; flex-direction: column; gap: 1px; }
+      .dsm-kpi-item b { font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
+      .dsm-kpi-item span { color: var(--dsw-alias-label-secondary); font-size: 11px; }
+      .dsm-card { border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+      .dsm-card > h3 { margin: 0; font-size: 12px; font-weight: 650; color: var(--dsw-alias-label-secondary); letter-spacing: .02em; }
+      .dsm-tools { display: flex; gap: 6px; flex-wrap: wrap; }
+      .dsm-tool { display: inline-flex; align-items: baseline; gap: 5px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-2); border-radius: 999px; padding: 2px 10px; font-size: 11.5px; }
+      .dsm-tool em { font-style: normal; font-weight: 650; font-variant-numeric: tabular-nums; }
+      .dsm-tool-n { color: var(--dsw-alias-label-tertiary); font-size: 10.5px; }
+      .dsm-prompt-list { display: flex; flex-direction: column; gap: 8px; }
+      .dsm-prompt { display: flex; gap: 10px; align-items: baseline; }
+      .dsm-prompt time { flex: none; color: var(--dsw-alias-label-tertiary); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .dsm-prompt p { margin: 0; font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; }
+      .dsm-timeline { display: flex; flex-direction: column; gap: 10px; }
+      .dsm-turn { display: flex; gap: 10px; }
+      .dsm-turn-role { flex: none; width: 46px; font-size: 11px; font-weight: 650; padding-top: 1px; }
+      .dsm-turn-role-user { color: #2563eb; }
+      .dsm-turn-role-assistant { color: #10b981; }
+      .dsm-turn-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+      .dsm-turn-body time { color: var(--dsw-alias-label-tertiary); font-size: 10.5px; }
+      .dsm-turn-body p { margin: 0; font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }
+      .dsm-move { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+      .dsm-move select { flex: 0 1 260px; }
     `;
 
     // ---- components ----
@@ -214,6 +286,157 @@ window.__ModuleLoader__.load({
       ['title', '标题'],
     ];
 
+    function fmtTokens(n) {
+      if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return '0';
+      if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+      if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+      return String(Math.round(n));
+    }
+
+    // One session expanded in place: a briefing made of its own log, with the
+    // back button returning to the list it was opened from.
+    function SessionBrief(props) {
+      const { id, onBack, onOpen, onArchive, onRestore, onHide, onMove, projects, busy, notice } = props;
+      const [state, setState] = useState({ loading: true, error: null, value: null });
+      const [target, setTarget] = useState('');
+      const [tick, setTick] = useState(0);
+
+      useEffect(() => {
+        let alive = true;
+        setState({ loading: true, error: null, value: null });
+        postApi({ action: 'detail', id })
+          .then((payload) => {
+            if (!alive) return;
+            if (payload && payload.ok) setState({ loading: false, error: null, value: payload.value });
+            else setState({ loading: false, error: (payload && payload.error) || 'unknown error', value: null });
+          })
+          .catch((error) => {
+            if (alive) setState({ loading: false, error: String(error && error.message ? error.message : error), value: null });
+          });
+        return () => { alive = false; };
+      }, [id, tick]);
+
+      // Actions change the stored session; re-read the briefing afterwards so
+      // the archived / workspace facts on screen stay true.
+      const act = (operation) => () => {
+        Promise.resolve(operation()).then(() => setTick((value) => value + 1)).catch(() => setTick((value) => value + 1));
+      };
+
+      const d = state.value;
+      const counts = (d && d.counts) || {};
+      const usage = (d && d.usage) || {};
+      const meta = (label, value) => h('div', { key: label, className: 'dsm-meta-item' },
+        h('span', null, label), value);
+      const kpi = (label, value, title) => h('div', { key: label, className: 'dsm-kpi-item', title: title ?? '' },
+        h('b', null, value), h('span', null, label));
+
+      const head = h('div', { className: 'dsm-brief-head' },
+        h('button', { className: 'dsm-back', onClick: onBack, title: '返回会话列表（Esc）' }, '← 返回'),
+        h('div', { className: 'dsm-brief-head-main' },
+          h('h1', { className: 'dsm-brief-title' }, (d && d.title) || '（未命名会话）'),
+          h('div', { className: 'dsm-brief-sub' }, id)),
+        h('div', { className: 'dsm-brief-actions' },
+          notice !== null && notice !== undefined ? h('span', { className: 'dsm-subtitle' }, notice.text) : null,
+          h('button', { className: 'dsm-btn', onClick: () => onOpen(id) }, '打开会话'),
+          d && d.archived
+            ? h('button', { className: 'dsm-btn dsm-btn-success', disabled: busy, onClick: act(() => onRestore(id)) }, '恢复')
+            : h('button', { className: 'dsm-btn', disabled: busy || !d, onClick: act(() => onArchive(id)) }, '归档'),
+          d && !d.archived
+            ? h('button', { className: 'dsm-btn dsm-btn-danger', disabled: busy, onClick: act(() => onHide(id)) }, '隐藏')
+            : null));
+
+      const body = state.loading
+        ? h('div', { className: 'dsm-state' }, h('span', { className: 'dsm-spin' }), '正在读取会话日志…')
+        : state.error !== null
+          ? h('div', { className: 'dsm-state dsm-state-error' }, `读取失败：${state.error}`)
+          : d === null
+            ? h('div', { className: 'dsm-state' }, '没有数据')
+            : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
+
+              // Where this session lives
+              h('div', { className: 'dsm-meta' },
+                meta('项目目录', h('code', null, d.cwd ?? '（无目录）')),
+                meta('工作区', h('b', null, d.workspace ? d.workspace.title : '未分组')),
+                meta('创建时间', h('b', null, fmtDateTime(d.createdAt))),
+                meta('最近活动', h('b', null, fmtDateTime(d.updatedAt))),
+                meta('模型', h('b', null, d.model ? `${d.model.provider} / ${d.model.model}` : '—')),
+                meta('预设 / 来源', h('b', null, [d.agentPreset, d.origin].filter(Boolean).join(' · ') || '默认')),
+                meta('状态', h('b', null, d.archived ? '已归档' : '活跃'))),
+
+              // Numbers
+              h('div', { className: 'dsm-kpi' },
+                kpi('轮次', String(counts.turns ?? 0)),
+                kpi('步骤', String(counts.steps ?? 0)),
+                kpi('用户消息', String(counts.userMessages ?? 0)),
+                kpi('助手回复', String(counts.assistantMessages ?? 0)),
+                kpi('工具调用', String(counts.toolCalls ?? 0)),
+                kpi('工具错误', String(counts.toolErrors ?? 0)),
+                kpi('输入 Token', fmtTokens(usage.input)),
+                kpi('输出 Token', fmtTokens(usage.output)),
+                kpi('缓存读取', fmtTokens(usage.cacheRead)),
+                kpi('事件数', String(counts.events ?? 0))),
+
+              // Move it to the project the work actually belongs to
+              h('div', { className: 'dsm-card' },
+                h('h3', null, '移动到项目'),
+                h('div', { className: 'dsm-move' },
+                  h('select', {
+                    className: 'dsm-select', value: target,
+                    onChange: (e) => setTarget(e.target.value),
+                  },
+                    h('option', { value: '' }, projects.length > 0 ? '选择目标项目…' : '（没有其他项目）'),
+                    projects
+                      .filter((p) => p.path !== d.cwd)
+                      .map((p) => h('option', { key: p.path, value: p.path }, `${p.label} — ${p.path}`))),
+                  h('button', {
+                    className: 'dsm-btn dsm-btn-primary',
+                    disabled: busy || target === '',
+                    title: '把这次对话完整搬到目标项目下：在新项目里生成会话，原会话归档',
+                    onClick: () => onMove({ id, path: target }),
+                  }, '迁移到该项目')),
+                h('div', { className: 'dsm-subtitle' },
+                  '迁移会把完整对话复制成目标项目下的新会话（原会话归档、可恢复）。也可以直接在列表里把会话拖到目标项目分组上。')),
+
+              // Tools
+              d.tools && d.tools.length > 0
+                ? h('div', { className: 'dsm-card' },
+                    h('h3', null, '工具使用'),
+                    h('div', { className: 'dsm-tools' },
+                      d.tools.map((tool) => h('span', { key: tool.name, className: 'dsm-tool' },
+                        h('em', null, tool.name), h('span', { className: 'dsm-tool-n' }, `× ${tool.count}`))),
+                      d.otherTools > 0
+                        ? h('span', { className: 'dsm-tool' }, h('span', { className: 'dsm-tool-n' }, `另有 ${d.otherTools} 种工具`))
+                        : null))
+                : null,
+
+              // Prompts
+              d.prompts && d.prompts.length > 0
+                ? h('div', { className: 'dsm-card' },
+                    h('h3', null, `最近提问（${d.prompts.length}）`),
+                    h('div', { className: 'dsm-prompt-list' },
+                      d.prompts.map((prompt, index) => h('div', { key: `${prompt.time}:${index}`, className: 'dsm-prompt' },
+                        h('time', null, relTime(prompt.time) || fmtDateTime(prompt.time)),
+                        h('p', null, prompt.text)))))
+                : null,
+
+              // Dialogue
+              d.timeline && d.timeline.length > 0
+                ? h('div', { className: 'dsm-card' },
+                    h('h3', null, '最近对话'),
+                    h('div', { className: 'dsm-timeline' },
+                      d.timeline.map((item, index) => h('div', { key: `${item.time}:${index}`, className: 'dsm-turn' },
+                        h('span', { className: `dsm-turn-role dsm-turn-role-${item.role}` }, item.role === 'user' ? '你' : '助手'),
+                        h('div', { className: 'dsm-turn-body' },
+                          h('time', null, fmtDateTime(item.time)),
+                          h('p', null, item.text))))))
+                : null);
+
+      return h('div', { className: 'dsm-page' },
+        h('style', null, cssText),
+        h('div', { className: 'dsm-scroll' },
+          h('div', { className: 'dsm-inner' }, head, body)));
+    }
+
     function SessionManagerView(props) {
       const [tick, setTick] = useState(0);
       const [filter, setFilter] = useState('all'); // all | active | archived | hidden
@@ -224,6 +447,10 @@ window.__ModuleLoader__.load({
       const [hiddenList, setHiddenList] = useState(loadHidden);
       const [busy, setBusy] = useState(false);
       const [notice, setNotice] = useState(null);
+      const [detailId, setDetailId] = useState(null);
+      const [dragId, setDragId] = useState(null);
+      const [dropPath, setDropPath] = useState(null);
+      const hydratedRef = useRef({ asOf: null, ids: new Set() });
 
       const list = useSessionList(tick);
       const hiddenSet = useMemo(() => new Set(hiddenList), [hiddenList]);
@@ -264,16 +491,61 @@ window.__ModuleLoader__.load({
         if (!groupByProject) return null;
         const map = new Map();
         for (const row of filtered) {
-          const key = projectOf(row);
+          // Group by the exact directory, so dropping a session always has one
+          // unambiguous target even when two projects share the same folder name.
+          const key = row.cwd ?? '';
           if (!map.has(key)) map.set(key, []);
           map.get(key).push(row);
         }
-        return [...map.entries()].map(([name, items]) => ({
-          name,
+        const entries = [...map.entries()].map(([path, items]) => ({
+          path,
+          label: path.length > 0 ? baseName(path) : '（无目录）',
           items,
           latest: Math.max(...items.map((r) => r.updatedAt ?? 0)),
-        })).sort((a, b) => b.latest - a.latest);
+          workspaceId: (items.find((r) => r.workspace)?.workspace?.id) ?? null,
+        }));
+        const seen = new Map();
+        for (const group of entries) seen.set(group.label, (seen.get(group.label) ?? 0) + 1);
+        for (const group of entries) {
+          if (seen.get(group.label) > 1 && group.path.length > 0) {
+            const parts = group.path.split('/').filter(Boolean);
+            group.label = `${group.label} · ${parts.slice(-2, -1)[0] ?? '/'}`;
+          }
+        }
+        return entries.sort((a, b) => b.latest - a.latest);
       }, [filtered, groupByProject]);
+
+      // Every project directory known in the current list, for the briefing's
+      // move picker (dragging covers the same operation in the table).
+      const projects = useMemo(() => {
+        const map = new Map();
+        for (const row of visibleRows) {
+          if (typeof row.cwd !== 'string' || row.cwd.length === 0) continue;
+          if (!map.has(row.cwd)) {
+            map.set(row.cwd, {
+              path: row.cwd,
+              label: baseName(row.cwd),
+              workspaceId: row.workspace?.id ?? null,
+            });
+          }
+        }
+        return [...map.values()].sort((a, b) => a.label.localeCompare(b.label, 'zh-Hans-CN'));
+      }, [visibleRows]);
+
+      // Enrich only the first visible rows that lack an explicit title. The
+      // response can arrive after first paint; it never blocks opening the page.
+      useEffect(() => {
+        const asOf = list.value?.asOf;
+        if (typeof asOf !== 'number') return;
+        if (hydratedRef.current.asOf !== asOf) hydratedRef.current = { asOf, ids: new Set() };
+        const ids = filtered
+          .filter((row) => !row.title && !hydratedRef.current.ids.has(row.id))
+          .slice(0, 40)
+          .map((row) => row.id);
+        if (ids.length === 0) return;
+        for (const id of ids) hydratedRef.current.ids.add(id);
+        list.hydrate(ids);
+      }, [list.value?.asOf, list.hydrate, filtered]);
 
       const flash = useCallback((text) => {
         setNotice({ text, at: Date.now() });
@@ -349,6 +621,79 @@ window.__ModuleLoader__.load({
         }
       }, [props, flash]);
 
+      // Moving a session across projects = importing its log into the target
+      // project as a new session (the platform's fork path), then archiving the
+      // original so it leaves the old project's grouping surfaces.
+      const moveToProject = useCallback(async (id, targetPath) => {
+        if (typeof id !== 'string' || id.length === 0) return;
+        if (typeof targetPath !== 'string' || targetPath.length === 0) return;
+        setBusy(true);
+        try {
+          const payload = await postApi({ action: 'move', id, path: targetPath });
+          if (payload && payload.ok) {
+            const value = payload.value ?? {};
+            if (value.moved === false) flash('该会话已经在这个项目里');
+            else if (value.archiveError) flash(`已迁移到 ${baseName(targetPath)}，但原会话归档失败：${value.archiveError}`);
+            else flash(`已迁移到 ${baseName(targetPath)}（原会话已归档，可在「已归档」恢复）`);
+            setDetailId(null);
+          } else {
+            flash(`迁移失败：${explainHostError((payload && payload.error) || 'unknown')}`);
+          }
+        } catch (error) {
+          flash(`迁移失败：${String(error && error.message ? error.message : error)}`);
+        } finally {
+          setBusy(false);
+          setDragId(null);
+          setDropPath(null);
+          refresh();
+        }
+      }, [flash, refresh]);
+
+      useEffect(() => {
+        if (detailId === null) return;
+        const onKey = (event) => { if (event.key === 'Escape') setDetailId(null); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, [detailId]);
+
+      const dragRow = useMemo(() => rows.find((row) => row.id === dragId) ?? null, [rows, dragId]);
+      const canDropOn = useCallback((path) => (
+        dragRow !== null
+        && typeof path === 'string'
+        && path.length > 0
+        && dragRow.cwd !== path
+      ), [dragRow]);
+      const beginDrag = useCallback((row) => (event) => {
+        setDragId(row.id);
+        setDropPath(null);
+        try {
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('text/plain', row.id);
+        } catch { /* some browsers refuse custom payloads; the state is enough */ }
+      }, []);
+      const endDrag = useCallback(() => {
+        setDragId(null);
+        setDropPath(null);
+      }, []);
+      const dropHandlers = useCallback((targetPath) => ({
+        onDragOver: (event) => {
+          if (!canDropOn(targetPath)) return;
+          event.preventDefault();
+          try { event.dataTransfer.dropEffect = 'move'; } catch { /* ignore */ }
+          setDropPath(targetPath);
+        },
+        onDragLeave: () => setDropPath((prev) => (prev === targetPath ? null : prev)),
+        onDrop: (event) => {
+          if (!canDropOn(targetPath)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const row = dragRow;
+          setDragId(null);
+          setDropPath(null);
+          if (row) moveToProject(row.id, targetPath);
+        },
+      }), [canDropOn, dragRow, moveToProject]);
+
       const toggleSelect = useCallback((id) => {
         setSelected((prev) => {
           const next = new Set(prev);
@@ -391,12 +736,25 @@ window.__ModuleLoader__.load({
 
       const renderRow = (row) => {
         const isHidden = hiddenSet.has(row.id);
+        const rowDrop = dropHandlers(typeof row.cwd === 'string' ? row.cwd : null);
         return h('tr', {
           key: row.id,
-          className: `dsm-table-row${selected.has(row.id) ? ' dsm-row-selected' : ''}${row.archived ? ' dsm-row-archived' : ''}`,
+          draggable: true,
+          onDragStart: beginDrag(row),
+          onDragEnd: endDrag,
+          ...rowDrop,
+          onClick: (event) => {
+            if (event.target.closest('button,input,select,a,label')) return;
+            setDetailId(row.id);
+          },
+          className: `dsm-table-row dsm-row-clickable${selected.has(row.id) ? ' dsm-row-selected' : ''}${row.archived ? ' dsm-row-archived' : ''}`
+            + `${dragId === row.id ? ' dsm-row-dragging' : ''}`
+            + `${dropPath !== null && dropPath === row.cwd ? ' dsm-row-droppable' : ''}`,
+          title: '点击展开会话简报 · 拖动到其他项目分组可迁移',
         },
           h('td', null, h('input', {
             type: 'checkbox', className: 'dsm-cb', checked: selected.has(row.id),
+            onClick: (event) => event.stopPropagation(),
             onChange: () => toggleSelect(row.id),
           })),
           h('td', null,
@@ -437,13 +795,18 @@ window.__ModuleLoader__.load({
                 : null)));
       };
 
-      const groupHeader = (name, n) => h('tr', { key: `g:${name}`, className: 'dsm-group-row' },
+      const groupHeader = (group) => h('tr', {
+        key: `g:${group.path}`,
+        className: `dsm-group-row${dropPath !== null && dropPath === group.path ? ' dsm-drop-target' : ''}`,
+        ...dropHandlers(group.path),
+        title: group.path.length > 0 ? `${group.path} · 可把会话拖到这里迁移进本项目` : '',
+      },
         h('td', { colSpan: 6 }, h('span', { className: 'dsm-group-name' },
-          h('i', { style: { display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: projColorOf(name), marginRight: 7, verticalAlign: '1px' } }),
-          name, h('span', { className: 'dsm-group-n' }, `${n} 项`))));
+          h('i', { style: { display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: projColorOf(group.label), marginRight: 7, verticalAlign: '1px' } }),
+          group.label, h('span', { className: 'dsm-group-n' }, `${group.items.length} 项`))));
 
       const tableBody = groups !== null
-        ? groups.flatMap((group) => [groupHeader(group.name, group.items.length), ...group.items.map(renderRow)])
+        ? groups.flatMap((group) => [groupHeader(group), ...group.items.map(renderRow)])
         : filtered.map(renderRow);
 
       const emptyState = list.loading && rows.length === 0
@@ -455,6 +818,21 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'dsm-empty-icon' }, '🗂️'),
                 query.length > 0 ? '没有匹配的会话' : (filter === 'archived' ? '暂无已归档会话' : (filter === 'hidden' ? '暂无隐藏会话' : '暂无会话')))
             : null;
+
+      if (detailId !== null) {
+        return h(SessionBrief, {
+          id: detailId,
+          onBack: () => setDetailId(null),
+          onOpen: openSession,
+          onArchive: (id) => runBatch('archive', [id], '已归档'),
+          onRestore: (id) => restoreIds([id]),
+          onHide: (id) => hideIds([id]),
+          onMove: ({ id, path }) => moveToProject(id, path),
+          projects,
+          busy,
+          notice,
+        });
+      }
 
       return h('div', { className: 'dsm-page' },
         h('style', null, cssText),
@@ -519,6 +897,12 @@ window.__ModuleLoader__.load({
                     onClick: () => hideIds(selectedIds),
                   }, '🙈 批量隐藏'),
                   h('button', { className: 'dsm-btn', onClick: () => setSelected(new Set()) }, '清除选择'))
+              : null,
+
+            // Drag feedback: dropping on a project group migrates the session there.
+            dragId !== null
+              ? h('div', { className: 'dsm-drag-hint' },
+                  '🖱 正在拖动会话 —— 放到目标项目分组（或另一个项目的会话行）上即可迁移')
               : null,
 
             // Table

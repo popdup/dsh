@@ -1,0 +1,12 @@
+{
+  "name": "dsh-session-manager-test",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node render.test.cjs && node drag.test.cjs && node host.test.mjs"
+  },
+  "devDependencies": {
+    "react": "^19.2.0",
+    "react-test-renderer": "^19.2.0"
+  }
+}

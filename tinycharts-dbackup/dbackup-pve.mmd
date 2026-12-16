@@ -1,0 +1,26 @@
+---
+title: "The Dbackup line on Proxmox VE"
+---
+stateDiagram-v2
+  [*] --> policy
+  policy: policy set on the console
+  snap: the VM snapshot
+  transfer: the block transfer
+  dedupe: the dedupe and compress
+  store: the backup repository
+  verify: the integrity check
+  retry: the repair line
+  online: the restored VM is online
+  state ok <<choice>>
+  policy --> policy: a corrupted chunk
+  policy --> snap: next stop
+  snap --> transfer: next stop
+  transfer --> dedupe: next stop
+  dedupe --> verify: next stop
+  verify --> ok: look
+  ok --> store: [integrity fine]
+  ok --> retry: [else]
+  retry --> policy: repair it
+  store --> policy: next stop
+  store --> online: restore it
+  online --> [*]: retire it
