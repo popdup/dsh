@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Usage & balance",
+    "description": "Shows a usage ring in the composer tool row immediately before the model selector. With a DeepSeek official model it shows the official balance (¥ inside the ring, the dot on the ring colored by peak/off-peak); with a Command Code model it shows the 5-hour / weekly / monthly quota (the ring tracks the tightest window and its color runs green to amber to red by percentage, the dot still marks peak/off-peak); other providers show nothing. Hover or keyboard focus stretches the ring into a one-line summary, and a click opens the full details: the balance breakdown, used/limit and reset time per window, plan and account, the next peak switch and the schedule, plus a manual refresh. The balance comes from the official /user/balance endpoint (credential DEEPSEEK_API_KEY); the quota is read from the Command Code provider plugin's Host service, then a configured usage command, then the billing endpoints. Turning the plugin off removes the ring and its polling, so it sends no requests.",
+    "detail": "docs/DETAIL.md"
+  }
+}

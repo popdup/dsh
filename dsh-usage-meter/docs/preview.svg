@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" fill="none">
+  <!-- Collapsed: a 30px ring with the progress arc, a currency glyph and the peak dot. -->
+  <circle cx="84" cy="150" r="26" fill="none" stroke="#D5DCE7" stroke-width="6"/>
+  <circle cx="84" cy="150" r="26" fill="none" stroke="#2FA96B" stroke-width="6" stroke-linecap="round"
+          stroke-dasharray="98 65" transform="rotate(-90 84 150)"/>
+  <g transform="translate(84 150)" stroke="#4A5568" stroke-width="2.6" stroke-linecap="round" fill="none">
+    <path d="M0 -7 L0 9"/>
+    <path d="M-6 -7 L0 -1 L6 -7"/>
+    <path d="M-6 1.5 H6"/>
+    <path d="M-6 6 H6"/>
+  </g>
+  <circle cx="103" cy="131" r="5.5" fill="#D99A32"/>
+
+  <!-- Hover / focus: the same ring stretched into a one-line summary. -->
+  <rect x="150" y="118" width="286" height="64" rx="32" fill="#EEF1F6" stroke="#B9C2CF" stroke-width="2"/>
+  <circle cx="182" cy="150" r="20" fill="none" stroke="#D5DCE7" stroke-width="5"/>
+  <circle cx="182" cy="150" r="20" fill="none" stroke="#2FA96B" stroke-width="5" stroke-linecap="round"
+          stroke-dasharray="75 51" transform="rotate(-90 182 150)"/>
+  <g transform="translate(182 150)" stroke="#4A5568" stroke-width="2" stroke-linecap="round" fill="none">
+    <path d="M0 -5 L0 7"/>
+    <path d="M-4.5 -5 L0 -1 L4.5 -5"/>
+    <path d="M-4.5 1 H4.5"/>
+    <path d="M-4.5 4.5 H4.5"/>
+  </g>
+
+  <!-- the quota windows: label, track, fill, percentage -->
+  <rect x="222" y="139" width="14" height="8" rx="4" fill="#9AA6B8"/>
+  <rect x="242" y="141" width="30" height="4" rx="2" fill="#C9D2DF"/>
+  <rect x="242" y="141" width="11" height="4" rx="2" fill="#2FA96B"/>
+  <rect x="278" y="134" width="24" height="18" rx="9" fill="#3B4A5F"/>
+
+  <rect x="312" y="139" width="14" height="8" rx="4" fill="#9AA6B8"/>
+  <rect x="332" y="141" width="30" height="4" rx="2" fill="#C9D2DF"/>
+  <rect x="332" y="141" width="19" height="4" rx="2" fill="#D99A32"/>
+  <rect x="368" y="134" width="24" height="18" rx="9" fill="#3B4A5F"/>
+
+  <!-- peak / off-peak badge -->
+  <rect x="398" y="128" width="28" height="44" rx="10" fill="#F8E8CB"/>
+  <rect x="404" y="143" width="16" height="5" rx="2.5" fill="#D99A32"/>
+  <rect x="404" y="152" width="10" height="5" rx="2.5" fill="#D99A32"/>
+
+  <!-- Click: the full detail panel, in the same shape the provider uses. -->
+  <rect x="458" y="52" width="150" height="196" rx="14" fill="#FFFFFF" stroke="#B9C2CF" stroke-width="2"/>
+  <rect x="474" y="70" width="70" height="10" rx="5" fill="#3B4A5F"/>
+  <rect x="548" y="68" width="20" height="14" rx="5" fill="#DCE2EC"/>
+  <rect x="568" y="68" width="20" height="14" rx="5" fill="#DCE2EC"/>
+  <rect x="474" y="96" width="118" height="2" rx="1" fill="#DCE2EC"/>
+  <rect x="474" y="110" width="44" height="8" rx="4" fill="#9AA6B8"/>
+  <rect x="546" y="108" width="46" height="12" rx="6" fill="#3B4A5F"/>
+  <rect x="474" y="132" width="118" height="2" rx="1" fill="#DCE2EC"/>
+  <rect x="474" y="146" width="40" height="8" rx="4" fill="#9AA6B8"/>
+  <rect x="474" y="164" width="118" height="6" rx="3" fill="#DCE2EC"/>
+  <rect x="474" y="164" width="42" height="6" rx="3" fill="#2FA96B"/>
+  <rect x="474" y="182" width="40" height="8" rx="4" fill="#9AA6B8"/>
+  <rect x="474" y="200" width="118" height="6" rx="3" fill="#DCE2EC"/>
+  <rect x="474" y="200" width="78" height="6" rx="3" fill="#D99A32"/>
+  <rect x="474" y="222" width="70" height="8" rx="4" fill="#C9D2DF"/>
+</svg>

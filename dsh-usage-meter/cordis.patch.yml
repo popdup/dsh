@@ -1,0 +1,7 @@
+# dsh-usage-meter bundle patch: mount the host half of the usage meter.
+# The row config is optional; every field falls back to the defaults in
+# index.js (DEFAULT_OPTIONS). See README.md for the tunable fields.
+- insert:
+    - id: usage-meter
+      name: 'dsh-usage-meter'
+      config: {}
