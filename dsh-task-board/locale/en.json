@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Task board",
+    "description": "Jira-style project task board: run tasks in a chosen session or a new one, schedule and pause runs, and separate todo, in-progress, review and accepted/merged work.",
+    "detail": "docs/DETAIL.md"
+  }
+}

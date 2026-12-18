@@ -1,0 +1,5 @@
+# dsh-task-board bundle patch: mount the Host half of the task board.
+- insert:
+    - id: task-board
+      name: 'dsh-task-board'
+      config: {}
