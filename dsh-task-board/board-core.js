@@ -94,9 +94,12 @@ export function makeSubtask(input = {}) {
     description: typeof input.description === 'string' ? input.description : '',
     status: SUBTASK_STATUSES.includes(input.status) ? input.status : 'todo',
     order: Number.isFinite(input.order) ? input.order : now,
+    projectId: typeof input.projectId === 'string' && input.projectId ? input.projectId : undefined,
+    includeParentContext: input.includeParentContext === true,
+    includeSiblingContext: input.includeSiblingContext === true,
     sessionIds: [...new Set(asArray(input.sessionIds)
       .map((id) => String(id || '').trim())
-      .filter(Boolean))],
+      .filter(Boolean))].slice(0, 1),
     createdAt: Number.isFinite(input.createdAt) ? input.createdAt : now,
     updatedAt: Number.isFinite(input.updatedAt) ? input.updatedAt : now,
   };
@@ -164,6 +167,11 @@ export function normalizeState(raw, options = {}) {
   state.tasks = asArray(source.tasks)
     .filter((item) => item && typeof item === 'object' && projectIds.has(String(item.projectId)))
     .map((item) => makeTask(item));
+  for (const task of state.tasks) {
+    for (const subtask of task.subtasks) {
+      if (subtask.projectId && !projectIds.has(subtask.projectId)) subtask.projectId = undefined;
+    }
+  }
 
   if (state.settings.splitTerminal === false) {
     for (const task of state.tasks) {
@@ -354,31 +362,55 @@ export function describeRule(rule) {
   return '未设置';
 }
 
-export function taskPrompt(task, project, subtask) {
+function excerpt(value, maximum = 200) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim();
+  return text.length > maximum ? `${text.slice(0, maximum)}…` : text;
+}
+
+export function taskPrompt(task, project, subtask, options = {}) {
+  const taskDescription = options.taskDescription !== undefined
+    ? options.taskDescription
+    : task.description;
+  const includeParentContext = !subtask || subtask.includeParentContext === true;
   const lines = [
     `【任务看板】${task.key} ${task.title}`,
     `项目：${project?.name || '未命名项目'}${project?.workdir ? `（工作目录：${project.workdir}）` : ''}`,
   ];
-  if (task.labels?.length) lines.push(`标签：${task.labels.join('、')}`);
-  if (task.description.trim()) {
-    lines.push('', '任务描述：', task.description.trim());
+  if (includeParentContext && task.labels?.length) lines.push(`标签：${task.labels.join('、')}`);
+  if (includeParentContext && taskDescription && taskDescription.trim()) {
+    lines.push('', '任务描述：', taskDescription.trim());
   }
-  if (task.acceptance?.length) {
+  if (includeParentContext && task.acceptance?.length) {
     lines.push('', '验收标准：');
     for (const item of task.acceptance) lines.push(`- ${item}`);
   }
-  if (task.subtasks?.length) {
+  if (task.subtasks?.length && (!subtask || subtask.includeSiblingContext === true)) {
     lines.push('', '子任务：');
+    let describedSiblings = 0;
     for (const item of task.subtasks) {
       const mark = item.status === 'done' ? '✓' : item.status === 'doing' ? '▶' : '·';
-      lines.push(`- ${mark} ${item.title}`);
+      const current = Boolean(subtask && item.id === subtask.id);
+      let line = `- ${mark} ${item.title}${current ? '（当前）' : ''}`;
+      if (!current
+        && subtask
+        && subtask.includeSiblingContext === true
+        && item.description
+        && item.description.trim()
+        && describedSiblings < 8) {
+        line += `：${excerpt(item.description)}`;
+        describedSiblings += 1;
+      }
+      lines.push(line);
     }
   }
   if (subtask) {
     lines.push('', '当前子任务：', subtask.title);
-    if (subtask.description?.trim()) lines.push(subtask.description.trim());
+    const subtaskDescription = options.subtaskDescription !== undefined
+      ? options.subtaskDescription
+      : subtask.description;
+    if (subtaskDescription?.trim()) lines.push(subtaskDescription.trim());
   }
-  if (task.reviewNote && task.reviewNote.trim()) {
+  if (includeParentContext && task.reviewNote && task.reviewNote.trim()) {
     lines.push('', '上一轮验收意见：', task.reviewNote.trim());
   }
   lines.push(

@@ -82,7 +82,7 @@ test('prompt lists subtasks and the current subtask', () => {
     key: 'DSH-9',
     title: '总任务',
     subtasks: [
-      { id: 's1', title: '接口改造', status: 'doing' },
+      { id: 's1', title: '接口改造', status: 'doing', includeSiblingContext: true },
       { id: 's2', title: '前端联调', status: 'todo' },
     ],
   });
@@ -90,4 +90,55 @@ test('prompt lists subtasks and the current subtask', () => {
   assert.match(prompt, /接口改造/);
   assert.match(prompt, /前端联调/);
   assert.match(prompt, /当前子任务/);
+});
+
+test('subtask prompt carries parent and sibling descriptions, with a sibling-context toggle', () => {
+  const task = makeTask({
+    key: 'DSH-10',
+    title: '父任务',
+    description: '父任务说明',
+    reviewNote: '需要按验收意见修改',
+    subtasks: [
+      {
+        id: 's1', title: '接口', description: '接口细节', status: 'doing',
+        includeParentContext: true, includeSiblingContext: true,
+      },
+      {
+        id: 's2', title: '前端', description: '前端细节', status: 'todo',
+        includeParentContext: true, includeSiblingContext: true,
+      },
+    ],
+  });
+  const prompt = taskPrompt(task, { name: 'Demo' }, task.subtasks[1]);
+  assert.match(prompt, /父任务说明/);
+  assert.match(prompt, /需要按验收意见修改/);
+  assert.match(prompt, /接口细节/);
+  assert.match(prompt, /当前子任务/);
+  assert.match(prompt, /前端细节/);
+
+  const withoutSiblings = taskPrompt(task, { name: 'Demo' }, {
+    ...task.subtasks[1],
+    includeSiblingContext: false,
+  });
+  assert.doesNotMatch(withoutSiblings, /接口细节/);
+  assert.doesNotMatch(withoutSiblings, /接口/);
+
+  const defaults = makeTask({
+    key: 'DSH-11',
+    title: '父任务',
+    description: '不该出现的父任务说明',
+    reviewNote: '不该出现的验收意见',
+    acceptance: ['不该出现的验收标准'],
+    subtasks: [
+      { id: 's1', title: '接口', description: '不该出现的兄弟描述', status: 'doing' },
+      { id: 's2', title: '前端', description: '前端自己的说明', status: 'todo' },
+    ],
+  });
+  const defaultPrompt = taskPrompt(defaults, { name: 'Demo' }, defaults.subtasks[1]);
+  assert.doesNotMatch(defaultPrompt, /不该出现的父任务说明/);
+  assert.doesNotMatch(defaultPrompt, /不该出现的验收标准/);
+  assert.doesNotMatch(defaultPrompt, /不该出现的验收意见/);
+  assert.doesNotMatch(defaultPrompt, /不该出现的兄弟描述/);
+  assert.doesNotMatch(defaultPrompt, /接口/);
+  assert.match(defaultPrompt, /前端自己的说明/);
 });

@@ -14,6 +14,7 @@ async function withBoard(run) {
   const routes = [];
   const sessions = new Map();
   const prompts = [];
+  const executedCommands = [];
   let sessionSeq = 0;
 
   const ctx = {
@@ -27,6 +28,46 @@ async function withBoard(run) {
               status: 'fulfilled',
               value: { title: { title: `会话标题 ${sessionId}`, updatedAt: Date.now() } },
             }));
+          },
+        };
+      }
+      if (name === 'skills') {
+        return {
+          async list() {
+            return [{
+              name: 'demo-skill',
+              description: '演示技能',
+              invocation: { modelInvocable: true, userInvocable: true },
+              source: 'test',
+            }];
+          },
+        };
+      }
+      if (name === 'sessionSkillCatalog') {
+        return {
+          async list() {
+            return {
+              skills: [{
+                name: 'demo-skill',
+                description: '演示技能',
+                whenToUse: '演示',
+                modelInvocable: true,
+              }],
+            };
+          },
+        };
+      }
+      if (name === 'commands') {
+        return {
+          find(_agent, commandName) {
+            return commandName === 'goal' ? { name: 'goal' } : undefined;
+          },
+          async list() {
+            return [{ name: 'goal', description: '设置目标', input: { hint: '目标' } }];
+          },
+          async execute(_agent, line) {
+            executedCommands.push(line);
+            return { result: { kind: 'success' } };
           },
         };
       }
@@ -74,6 +115,9 @@ async function withBoard(run) {
           })),
         };
       },
+      async resolveAgent(sessionId) {
+        return { agent: { id: sessionId } };
+      },
     },
   };
 
@@ -99,7 +143,7 @@ async function withBoard(run) {
   }
 
   try {
-    await run({ call, prompts, sessions, root });
+    await run({ call, prompts, sessions, root, executedCommands });
   } finally {
     for (const cleanup of effects.reverse()) {
       try {
@@ -308,5 +352,137 @@ test('subtasks can be created, linked to a session, run and deleted', async () =
 
     const deleted = await call({ action: 'subtask.delete', taskId: task.id, subtaskId: subtask.id });
     assert.equal(deleted.payload.value.subtasks.length, 0);
+  });
+});
+
+test('a subtask without a linked session creates one by default', async () => {
+  await withBoard(async ({ call, prompts, sessions }) => {
+    const boot = await call({ action: 'bootstrap' });
+    const project = boot.payload.value.projects[0];
+    const created = await call({ action: 'task.create', projectId: project.id, title: '默认新建会话' });
+    const task = created.payload.value;
+    const withSubtask = await call({ action: 'subtask.create', taskId: task.id, title: '子任务 B' });
+    const subtask = withSubtask.payload.value.subtasks[0];
+
+    const started = await call({
+      action: 'subtask.run',
+      taskId: task.id,
+      subtaskId: subtask.id,
+    });
+    assert.equal(started.payload.ok, true);
+    assert.equal(sessions.size, 1);
+    assert.deepEqual(started.payload.value.subtask.sessionIds, ['sess_1']);
+    assert.match(prompts.at(-1).content[0].text, /子任务 B/);
+  });
+});
+
+test('tasks can move projects and subtasks can override their project', async () => {
+  await withBoard(async ({ call, sessions, root }) => {
+    const projectBPath = path.join(root, 'project-b');
+    await fs.mkdir(projectBPath, { recursive: true });
+    const boot = await call({ action: 'bootstrap' });
+    const projectA = boot.payload.value.projects[0];
+    const projectB = (await call({
+      action: 'project.create',
+      name: '项目 B',
+      key: 'PRJB',
+      workdir: projectBPath,
+    })).payload.value;
+
+    const created = await call({ action: 'task.create', projectId: projectA.id, title: '跨项目任务' });
+    const task = created.payload.value;
+    await call({ action: 'task.start', id: task.id });
+    await call({ action: 'task.stop', id: task.id });
+
+    const moved = await call({ action: 'task.moveProject', id: task.id, projectId: projectB.id });
+    assert.equal(moved.payload.ok, true);
+    assert.equal(moved.payload.value.projectId, projectB.id);
+    assert.match(moved.payload.value.key, /^PRJB-/);
+    assert.equal(moved.payload.value.threadSessionId, undefined);
+
+    const withSubtask = await call({ action: 'subtask.create', taskId: task.id, title: '使用 B 项目' });
+    const subtask = withSubtask.payload.value.subtasks[0];
+    const updated = await call({
+      action: 'subtask.update',
+      taskId: task.id,
+      subtaskId: subtask.id,
+      projectId: projectB.id,
+    });
+    assert.equal(updated.payload.value.subtasks[0].projectId, projectB.id);
+
+    const started = await call({ action: 'subtask.run', taskId: task.id, subtaskId: subtask.id });
+    assert.equal(started.payload.ok, true);
+    const createdSessionId = started.payload.value.run.sessionId;
+    assert.equal(sessions.get(createdSessionId).cwd, projectBPath);
+  });
+});
+
+test('prompt catalog lists user-invocable skills and commands', async () => {
+  await withBoard(async ({ call }) => {
+    const catalog = await call({ action: 'promptCatalog', sessionId: 'sess_1' });
+    assert.equal(catalog.payload.ok, true);
+    assert.equal(catalog.payload.value.skills[0].name, 'demo-skill');
+    assert.equal(catalog.payload.value.commands[0].name, 'goal');
+  });
+});
+
+test('a leading slash command executes before the task prompt', async () => {
+  await withBoard(async ({ call, prompts, executedCommands }) => {
+    const boot = await call({ action: 'bootstrap' });
+    const project = boot.payload.value.projects[0];
+    const created = await call({
+      action: 'task.create',
+      projectId: project.id,
+      title: '命令任务',
+      description: '/goal 目标\n完成实际工作',
+    });
+    const started = await call({ action: 'task.start', id: created.payload.value.id });
+    assert.equal(started.payload.ok, true);
+    assert.deepEqual(executedCommands, ['/goal 目标']);
+    assert.match(prompts.at(-1).content[0].text, /完成实际工作/);
+    assert.doesNotMatch(prompts.at(-1).content[0].text, /\/goal 目标/);
+  });
+});
+
+test('a bound subtask uses its session by default and rejects a second link', async () => {
+  await withBoard(async ({ call, sessions }) => {
+    const boot = await call({ action: 'bootstrap' });
+    const project = boot.payload.value.projects[0];
+    const firstTask = (await call({ action: 'task.create', projectId: project.id, title: '任务一' })).payload.value;
+    await call({ action: 'task.start', id: firstTask.id });
+    await call({ action: 'task.stop', id: firstTask.id });
+
+    const secondTask = (await call({ action: 'task.create', projectId: project.id, title: '任务二' })).payload.value;
+    await call({ action: 'task.start', id: secondTask.id });
+    await call({ action: 'task.stop', id: secondTask.id });
+
+    const subtask = (await call({ action: 'subtask.create', taskId: firstTask.id, title: '单会话子任务' }))
+      .payload.value.subtasks[0];
+    await call({ action: 'subtask.linkSession', taskId: firstTask.id, subtaskId: subtask.id, sessionId: 'sess_1' });
+    const rejected = await call({
+      action: 'subtask.linkSession',
+      taskId: firstTask.id,
+      subtaskId: subtask.id,
+      sessionId: 'sess_2',
+    });
+    assert.equal(rejected.payload.ok, false);
+    assert.match(rejected.payload.error, /已经绑定/);
+
+    const started = await call({ action: 'subtask.run', taskId: firstTask.id, subtaskId: subtask.id });
+    assert.equal(started.payload.ok, true);
+    assert.equal(started.payload.value.run.sessionId, 'sess_1');
+    await call({ action: 'subtask.stop', taskId: firstTask.id, subtaskId: subtask.id });
+
+    await call({ action: 'subtask.unlinkSession', taskId: firstTask.id, subtaskId: subtask.id, sessionId: 'sess_1' });
+    const relinked = await call({
+      action: 'subtask.linkSession',
+      taskId: firstTask.id,
+      subtaskId: subtask.id,
+      sessionId: 'sess_2',
+    });
+    assert.deepEqual(relinked.payload.value.subtasks[0].sessionIds, ['sess_2']);
+    const startedAgain = await call({ action: 'subtask.run', taskId: firstTask.id, subtaskId: subtask.id });
+    assert.equal(startedAgain.payload.value.run.sessionId, 'sess_2');
+    assert.equal(sessions.size, 2);
   });
 });

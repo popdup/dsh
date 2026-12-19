@@ -236,6 +236,75 @@ export function apply(ctx) {
       && ACTIVE_RUN_STATES.includes(run.state));
   }
 
+  function splitLeadingCommand(text) {
+    const lines = String(text || '').split(/\r?\n/);
+    const index = lines.findIndex((line) => line.trim().length > 0);
+    if (index < 0) return null;
+    const first = lines[index].trim();
+    const match = /^\/([a-z0-9][a-z0-9-]*)(?:\s+([\s\S]*))?$/.exec(first);
+    if (!match) return null;
+    return {
+      name: match[1],
+      line: first,
+      rest: lines.slice(index + 1).join('\n').trim(),
+    };
+  }
+
+  async function executeLeadingCommand(text, sessionId) {
+    const parsed = splitLeadingCommand(text);
+    if (!parsed) return { text: String(text || ''), executed: false };
+    const commandsService = ctx.get('commands');
+    if (!commandsService) return { text: String(text || ''), executed: false };
+    let agent;
+    try {
+      const resolved = await ctx.sessionController.resolveAgent(sessionId);
+      if (!resolved || !resolved.agent) return { text: String(text || ''), executed: false };
+      agent = resolved.agent;
+    } catch {
+      return { text: String(text || ''), executed: false };
+    }
+    const command = commandsService.find(agent, parsed.name);
+    if (!command) return { text: String(text || ''), executed: false };
+    const execution = await commandsService.execute(
+      agent,
+      parsed.line,
+      [],
+      AbortSignal.timeout(READ_TIMEOUT_MS),
+    );
+    if (!execution) return { text: String(text || ''), executed: false };
+    if (execution.result?.kind === 'error') {
+      throw new Error(execution.result.text || `命令 /${parsed.name} 执行失败`);
+    }
+    return { text: parsed.rest, executed: true };
+  }
+
+  function normalizeDir(value) {
+    return String(value || '').replace(/[\\/]+$/, '');
+  }
+
+  function sessionInProject(cwd, project) {
+    if (!project || !project.workdir) return true;
+    if (!cwd) return false;
+    const root = normalizeDir(project.workdir);
+    const target = normalizeDir(cwd);
+    return target === root || target.startsWith(root + path.sep);
+  }
+
+  async function sessionCwdOf(sessionId) {
+    const list = await ctx.sessionController.list({}, AbortSignal.timeout(READ_TIMEOUT_MS));
+    const item = (list.items || []).find((entry) => entry.sessionId === sessionId);
+    return item && typeof item.cwd === 'string' ? item.cwd : undefined;
+  }
+
+  async function validateSessionProject(sessionId, project) {
+    if (!project || !project.workdir) return;
+    const cwd = await sessionCwdOf(sessionId);
+    if (!cwd) throw new Error('无法确认执行会话所属的项目目录');
+    if (!sessionInProject(cwd, project)) {
+      throw new Error(`执行会话不在项目「${project.name}」的工作目录下`);
+    }
+  }
+
   async function ensureProjectWorkdir(workdir) {
     const expanded = expandHome(workdir);
     if (!expanded) return { ok: false, error: '请填写项目工作目录' };
@@ -249,9 +318,10 @@ export function apply(ctx) {
     return { ok: true, workdir: expanded };
   }
 
-  async function validateSessionBinding(sessionId, taskId) {
+  async function validateSessionBinding(sessionId, taskId, project) {
     if (!sessionId) return;
     await validateSessionExists(sessionId);
+    if (project) await validateSessionProject(sessionId, project);
     const shared = state().tasks.find((task) => task.id !== taskId
       && task.threadSessionId === sessionId);
     if (shared) throw new Error(`这条会话已经绑定任务 ${shared.key}`);
@@ -311,6 +381,7 @@ export function apply(ctx) {
     startingTasks.add(parentKey);
     try {
       const sessionId = await ensureThreadSession(task, project, preferredSessionId);
+      await validateSessionProject(sessionId, project);
       const shared = state().tasks.find((item) => item.id !== task.id
         && item.threadSessionId === sessionId);
       if (shared) throw new Error(`这条会话已经绑定任务 ${shared.key}`);
@@ -327,6 +398,7 @@ export function apply(ctx) {
       if (snapshot.running || (Array.isArray(snapshot.pendingInput) && snapshot.pendingInput.length > 0)) {
         throw new Error('执行会话正忙，请等待本轮结束或选择其他会话');
       }
+      const command = await executeLeadingCommand(task.description, sessionId);
       const run = makeRun({
         taskId: task.id,
         sessionId,
@@ -343,7 +415,7 @@ export function apply(ctx) {
           requestId: randomUUID(),
           sessionId,
           mode: 'queue',
-          content: [{ type: 'text', text: `${taskPrompt(task, project)}\n\n【看板运行 ${run.id}】` }],
+          content: [{ type: 'text', text: `${taskPrompt(task, project, undefined, { taskDescription: command.text })}\n\n【看板运行 ${run.id}】` }],
         }, AbortSignal.timeout(PROMPT_TIMEOUT_MS));
         run.promptedAt = Date.now();
       } catch (error) {
@@ -395,6 +467,8 @@ export function apply(ctx) {
       if (snapshot.running || (Array.isArray(snapshot.pendingInput) && snapshot.pendingInput.length > 0)) {
         throw new Error('执行会话正忙，请等待本轮结束或选择其他会话');
       }
+      await validateSessionProject(sessionId, project);
+      const command = await executeLeadingCommand(subtask.description || '', sessionId);
 
       const run = makeRun({
         taskId: task.id,
@@ -416,7 +490,7 @@ export function apply(ctx) {
           requestId: randomUUID(),
           sessionId,
           mode: 'queue',
-          content: [{ type: 'text', text: `${taskPrompt(task, project, subtask)}\n\n【看板运行 ${run.id}】` }],
+          content: [{ type: 'text', text: `${taskPrompt(task, project, subtask, { subtaskDescription: command.text })}\n\n【看板运行 ${run.id}】` }],
         }, AbortSignal.timeout(PROMPT_TIMEOUT_MS));
         run.promptedAt = Date.now();
       } catch (error) {
@@ -762,6 +836,100 @@ export function apply(ctx) {
       };
     }
 
+    if (action === 'promptCatalog') {
+      const project = body.projectId ? findProject(String(body.projectId)) : null;
+      const catalog = { skills: [], commands: [] };
+      let catalogSessionId = String(body.sessionId || '');
+      if (!catalogSessionId) {
+        try {
+          const list = await ctx.sessionController.list({}, AbortSignal.timeout(READ_TIMEOUT_MS));
+          const items = list.items || [];
+          const matched = project
+            ? items.find((item) => sessionInProject(item.cwd, project))
+            : undefined;
+          const chosen = matched || items[0];
+          if (chosen) catalogSessionId = chosen.sessionId;
+        } catch {
+          /* Fall back to the global skill registry below. */
+        }
+      }
+
+      const sessionCatalog = ctx.get('sessionSkillCatalog');
+      if (sessionCatalog && catalogSessionId) {
+        try {
+          const value = await sessionCatalog.list(
+            { sessionId: catalogSessionId },
+            AbortSignal.timeout(READ_TIMEOUT_MS),
+          );
+          catalog.skills = (value.skills || []).map((item) => ({
+            name: item.name,
+            description: item.description || '',
+            whenToUse: item.whenToUse || '',
+            source: '',
+          }));
+        } catch {
+          /* Session-scoped catalog is best effort; use the global registry as a fallback. */
+        }
+      }
+
+      const seenSkills = new Set(catalog.skills.map((item) => item.name));
+      const skillsService = ctx.get('skills');
+      if (skillsService) {
+        try {
+          const summaries = await skillsService.list({
+            cwd: project && project.workdir ? project.workdir : undefined,
+            signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+          });
+          for (const item of (summaries || [])) {
+            if (item.invocation?.userInvocable === false) continue;
+            if (seenSkills.has(item.name)) continue;
+            seenSkills.add(item.name);
+            catalog.skills.push({
+              name: item.name,
+              description: item.description || '',
+              whenToUse: item.whenToUse || '',
+              source: item.source || '',
+            });
+          }
+        } catch {
+          /* Skill discovery is best effort; commands remain available. */
+        }
+      }
+
+      const commandsService = ctx.get('commands');
+      if (commandsService) {
+        let agent;
+        if (catalogSessionId) {
+          try {
+            const resolved = await ctx.sessionController.resolveAgent(catalogSessionId);
+            if (resolved && resolved.agent) agent = resolved.agent;
+          } catch {
+            /* A cold or busy session should not break the description input. */
+          }
+        }
+        if (!agent) {
+          const agentsService = ctx.get('agents');
+          const live = agentsService && typeof agentsService.list === 'function'
+            ? agentsService.list()
+            : [];
+          agent = live[0];
+        }
+        if (agent) {
+          try {
+            const descriptors = await commandsService.list(agent);
+            catalog.commands = (descriptors || []).map((item) => ({
+              name: item.name,
+              description: item.description || '',
+              hint: item.input?.hint || '',
+            }));
+          } catch {
+            /* Agent-scoped commands may be unavailable; keep the skill list. */
+          }
+        }
+      }
+      return catalog;
+    }
+
     if (action === 'project.create') {
       const name = String(body.name || '').trim();
       if (!name) throw new Error('请填写项目名称');
@@ -825,7 +993,7 @@ export function apply(ctx) {
       const title = String(body.title || '').trim();
       if (!title) throw new Error('请填写任务标题');
       if (typeof body.threadSessionId === 'string' && body.threadSessionId) {
-        await validateSessionBinding(body.threadSessionId);
+        await validateSessionBinding(body.threadSessionId, undefined, project);
       }
       project.seq += 1;
       const task = makeTask({
@@ -859,7 +1027,7 @@ export function apply(ctx) {
       }
       if (body.threadSessionId === null) task.threadSessionId = undefined;
       else if (typeof body.threadSessionId === 'string' && body.threadSessionId) {
-        await validateSessionBinding(body.threadSessionId, task.id);
+        await validateSessionBinding(body.threadSessionId, task.id, findProject(task.projectId));
         task.threadSessionId = body.threadSessionId;
       }
       if (typeof body.reviewNote === 'string') task.reviewNote = body.reviewNote;
@@ -898,6 +1066,23 @@ export function apply(ctx) {
       if (typeof body.mergeRef === 'string') moved.mergeRef = body.mergeRef;
       await store.save();
       return summarizeTask(moved, current.runs);
+    }
+
+    if (action === 'task.moveProject') {
+      const task = findTask(String(body.id || ''));
+      if (!task) throw new Error('任务不存在');
+      const project = findProject(String(body.projectId || ''));
+      if (!project) throw new Error('目标项目不存在');
+      if (project.id === task.projectId) return summarizeTask(task, current.runs);
+      if (activeRunFor(current.runs, task.id)) throw new Error('任务还在运行，先停止再移动项目');
+      project.seq += 1;
+      task.projectId = project.id;
+      task.key = `${project.key}-${project.seq}`;
+      task.threadSessionId = undefined;
+      task.sessionMode = 'new';
+      task.updatedAt = Date.now();
+      await store.save();
+      return summarizeTask(task, current.runs);
     }
 
     if (action === 'task.delete') {
@@ -991,7 +1176,7 @@ export function apply(ctx) {
         task.sessionMode = 'new';
       } else {
         const sessionId = String(body.sessionId);
-        await validateSessionBinding(sessionId, task.id);
+        await validateSessionBinding(sessionId, task.id, findProject(task.projectId));
         task.threadSessionId = sessionId;
         task.sessionMode = 'existing';
       }
@@ -1005,8 +1190,14 @@ export function apply(ctx) {
       if (!task) throw new Error('任务不存在');
       const title = String(body.title || '').trim();
       if (!title) throw new Error('请填写子任务标题');
+      if (body.projectId && !findProject(String(body.projectId))) throw new Error('子任务项目不存在');
       const order = (task.subtasks || []).reduce((max, item) => Math.max(max, item.order || 0), 0) + 1000;
-      const subtask = makeSubtask({ title, description: body.description, order });
+      const subtask = makeSubtask({
+        title,
+        description: body.description,
+        order,
+        projectId: body.projectId ? String(body.projectId) : undefined,
+      });
       task.subtasks = task.subtasks || [];
       task.subtasks.push(subtask);
       task.updatedAt = Date.now();
@@ -1021,6 +1212,19 @@ export function apply(ctx) {
       if (!subtask) throw new Error('子任务不存在');
       if (typeof body.title === 'string' && body.title.trim()) subtask.title = body.title.trim();
       if (typeof body.description === 'string') subtask.description = body.description;
+      if (typeof body.includeParentContext === 'boolean') {
+        subtask.includeParentContext = body.includeParentContext;
+      }
+      if (typeof body.includeSiblingContext === 'boolean') {
+        subtask.includeSiblingContext = body.includeSiblingContext;
+      }
+      if (body.projectId === null || body.projectId === '') {
+        subtask.projectId = undefined;
+      } else if (typeof body.projectId === 'string' && body.projectId) {
+        if (!findProject(body.projectId)) throw new Error('子任务项目不存在');
+        if (activeRunForSubtask(task.id, subtask.id)) throw new Error('子任务正在运行，先停止再切换项目');
+        subtask.projectId = body.projectId;
+      }
       if (typeof body.status === 'string') {
         if (!['todo', 'doing', 'done'].includes(body.status)) throw new Error('未知的子任务状态');
         subtask.status = body.status;
@@ -1051,9 +1255,14 @@ export function apply(ctx) {
       if (!subtask) throw new Error('子任务不存在');
       const sessionId = String(body.sessionId || '');
       if (!sessionId) throw new Error('请选择要关联的会话');
-      if (subtask.sessionIds.includes(sessionId)) throw new Error('该会话已经关联到这个子任务');
+      if (subtask.sessionIds[0] === sessionId) return summarizeTask(task, current.runs);
+      if (subtask.sessionIds[0]) {
+        throw new Error('该子任务已经绑定了一个会话，请先解除关联再更换');
+      }
+      const project = findProject(subtask.projectId || task.projectId);
       await validateSessionExists(sessionId);
-      subtask.sessionIds.push(sessionId);
+      if (project) await validateSessionProject(sessionId, project);
+      subtask.sessionIds = [sessionId];
       subtask.updatedAt = Date.now();
       task.updatedAt = Date.now();
       await store.save();
@@ -1082,9 +1291,40 @@ export function apply(ctx) {
       if (!task) throw new Error('任务不存在');
       const subtask = findSubtask(task, String(body.subtaskId || ''));
       if (!subtask) throw new Error('子任务不存在');
-      const project = findProject(task.projectId);
+      const project = findProject(subtask.projectId || task.projectId);
       if (!project) throw new Error('任务所属项目不存在');
-      return startSubtaskRun(task, subtask, project, String(body.sessionId || ''));
+      if (['review', 'accepted', 'merged'].includes(task.status)) {
+        throw new Error('任务已经在验收流程中，请先退回再运行');
+      }
+      if (activeRunForSubtask(task.id, subtask.id)) throw new Error('该子任务已有正在执行的一轮');
+
+      let sessionId = String(body.sessionId || '');
+      const boundSessionId = subtask.sessionIds[0] || '';
+      if (boundSessionId) {
+        if (body.createNew) throw new Error('该子任务已经绑定会话，请先解除关联再新建');
+        if (sessionId && sessionId !== boundSessionId) {
+          throw new Error('该子任务已经绑定会话，请先解除关联再更换');
+        }
+        sessionId = boundSessionId;
+      } else if (!body.createNew && !sessionId) {
+        sessionId = '';
+      }
+      if (!sessionId) {
+        const created = await ctx.sessionController.create({
+          cwd: project.workdir || undefined,
+          agentPreset: project.agentPreset || undefined,
+        });
+        sessionId = created.sessionId;
+      } else {
+        await validateSessionExists(sessionId);
+        await validateSessionProject(sessionId, project);
+      }
+      if (!boundSessionId) {
+        subtask.sessionIds = [sessionId];
+        subtask.updatedAt = Date.now();
+        await store.save();
+      }
+      return startSubtaskRun(task, subtask, project, sessionId);
     }
 
     if (action === 'subtask.stop') {

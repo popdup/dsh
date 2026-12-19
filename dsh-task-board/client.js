@@ -53,6 +53,25 @@ window.__ModuleLoader__.load({
       return data.value;
     }
 
+    const promptCatalogCache = new Map();
+
+    async function loadPromptCatalog(projectId, sessionId) {
+      const key = `catalog-v2::${projectId || ''}::${sessionId || ''}`;
+      if (promptCatalogCache.has(key)) return promptCatalogCache.get(key);
+      const loading = post('promptCatalog', {
+        projectId: projectId || undefined,
+        sessionId: sessionId || undefined,
+      }).then((value) => ({
+        skills: Array.isArray(value?.skills) ? value.skills : [],
+        commands: Array.isArray(value?.commands) ? value.commands : [],
+      })).catch((error) => {
+        promptCatalogCache.delete(key);
+        throw error;
+      });
+      promptCatalogCache.set(key, loading);
+      return loading;
+    }
+
     function pad(value) {
       return String(value).padStart(2, '0');
     }
@@ -97,6 +116,17 @@ window.__ModuleLoader__.load({
     function sessionName(item) {
       const title = item && typeof item.title === 'string' ? item.title.trim() : '';
       return title || basename(item && item.cwd) || '未命名会话';
+    }
+
+    function sessionsForProject(sessions, project) {
+      const workdir = project && typeof project.workdir === 'string'
+        ? project.workdir.replace(/[\\/]+$/, '')
+        : '';
+      if (!workdir) return sessions;
+      return sessions.filter((item) => {
+        const cwd = String(item.cwd || '').replace(/[\\/]+$/, '');
+        return cwd === workdir || cwd.startsWith(`${workdir}/`) || cwd.startsWith(`${workdir}\\`);
+      });
     }
 
     function describeRule(rule) {
@@ -321,7 +351,7 @@ window.__ModuleLoader__.load({
 
     function SessionPicker({
       sessions, value, onChange, placeholder = '选择会话…',
-      includeAuto = false, autoLabel = '自动新建线程会话',
+      includeAuto = false, autoLabel = '自动新建线程会话', disabled = false,
     }) {
       const [open, setOpen] = useState(false);
       const [query, setQuery] = useState('');
@@ -364,7 +394,7 @@ window.__ModuleLoader__.load({
         ? h('div', { className: 'tb-picker-empty' }, '没有匹配的会话')
         : null;
 
-      const panel = open
+      const panel = open && !disabled
         ? h('div', { className: 'tb-picker-panel' },
           h('input', {
             className: 'tb-input tb-picker-search',
@@ -382,15 +412,189 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'tb-picker' },
         h('button', {
           type: 'button',
-          className: `tb-picker-trigger${open ? ' tb-picker-open' : ''}`,
-          onClick: () => setOpen((current) => !current),
+          className: `tb-picker-trigger${open ? ' tb-picker-open' : ''}${disabled ? ' tb-picker-disabled' : ''}`,
+          disabled,
+          onClick: () => {
+            if (!disabled) setOpen((current) => !current);
+          },
         },
           h('span', { className: 'tb-picker-value' },
             value
               ? (selected ? sessionName(selected) : shortId(value))
               : (includeAuto ? autoLabel : placeholder)),
-          h('span', { className: 'tb-picker-caret' }, open ? '▴' : '▾')),
+          disabled
+            ? h('span', { className: 'tb-picker-lock' }, '已绑定')
+            : h('span', { className: 'tb-picker-caret' }, open ? '▴' : '▾')),
         panel);
+    }
+
+    function SlashMentionTextarea({
+      value, onChange, rows = 3, placeholder, projectId, sessionId, onBlur, allowSkills = true,
+    }) {
+      const ref = useRef(null);
+      const [menu, setMenu] = useState(null);
+      const [catalog, setCatalog] = useState(null);
+      const [catalogError, setCatalogError] = useState('');
+      const [activeIndex, setActiveIndex] = useState(0);
+
+      const beforeCaret = menu ? value.slice(0, menu.start) : '';
+      const atFirstLine = menu ? beforeCaret.trim().length === 0 : false;
+      const query = menu ? menu.query.toLowerCase() : '';
+      const skills = (allowSkills ? (catalog?.skills || []) : []).filter((item) => {
+        if (!query) return true;
+        return item.name.toLowerCase().includes(query)
+          || String(item.description || '').toLowerCase().includes(query);
+      }).slice(0, 8);
+      const commands = atFirstLine
+        ? (catalog?.commands || []).filter((item) => {
+          if (!query) return true;
+          return item.name.toLowerCase().includes(query)
+            || String(item.description || '').toLowerCase().includes(query);
+        }).slice(0, 8)
+        : [];
+      const items = [
+        ...skills.map((item) => ({ ...item, kind: 'skill' })),
+        ...commands.map((item) => ({ ...item, kind: 'command' })),
+      ];
+
+      useEffect(() => {
+        if (!menu || catalog) return undefined;
+        let alive = true;
+        setCatalogError('');
+        loadPromptCatalog(projectId, sessionId)
+          .then((value) => {
+            if (alive) setCatalog(value);
+          })
+          .catch((error) => {
+            if (alive) setCatalogError(String(error && error.message ? error.message : error));
+          });
+        return () => {
+          alive = false;
+        };
+      }, [menu, catalog, projectId, sessionId]);
+
+      useEffect(() => {
+        setCatalog(null);
+        setMenu(null);
+      }, [projectId, sessionId]);
+
+      const detect = (nextValue, caret) => {
+        const before = nextValue.slice(0, caret);
+        const match = /(^|\s)\/([a-z0-9-]*)$/i.exec(before);
+        if (!match) {
+          setMenu(null);
+          return;
+        }
+        setMenu({
+          start: caret - match[2].length - 1,
+          query: match[2],
+        });
+        setActiveIndex(0);
+      };
+
+      const applyItem = (item) => {
+        if (!menu || !item) return;
+        const before = value.slice(0, menu.start);
+        const after = value.slice(menu.start + menu.query.length + 1);
+        const next = `${before}/${item.name} ${after}`;
+        onChange(next);
+        setMenu(null);
+        const caret = before.length + item.name.length + 2;
+        requestAnimationFrame(() => {
+          if (!ref.current) return;
+          ref.current.focus();
+          ref.current.setSelectionRange(caret, caret);
+        });
+      };
+
+      const onKeyDown = (event) => {
+        if (!menu) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          setMenu(null);
+          return;
+        }
+        if (items.length === 0) return;
+        if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          setActiveIndex((current) => (current + 1) % items.length);
+          return;
+        }
+        if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          setActiveIndex((current) => (current - 1 + items.length) % items.length);
+          return;
+        }
+        if (event.key === 'Enter' || event.key === 'Tab') {
+          event.preventDefault();
+          applyItem(items[Math.min(activeIndex, items.length - 1)]);
+        }
+      };
+
+      const skillStart = skills.length > 0;
+      const commandStart = commands.length > 0;
+
+      return h('div', { className: 'tb-slash-editor' },
+        h('textarea', {
+          ref,
+          className: 'tb-textarea',
+          rows,
+          value,
+          placeholder,
+          onChange: (event) => {
+            const next = event.target.value;
+            const caret = event.target.selectionStart ?? next.length;
+            onChange(next);
+            detect(next, caret);
+          },
+          onKeyDown,
+          onBlur: (event) => {
+            setMenu(null);
+            onBlur?.(event);
+          },
+        }),
+        menu
+          ? h('div', { className: 'tb-slash-menu', onMouseDown: (event) => event.preventDefault() },
+            catalogError
+              ? h('div', { className: 'tb-slash-empty' }, `无法加载技能/命令：${catalogError}`)
+              : !catalog
+                ? h('div', { className: 'tb-slash-empty' }, '加载技能和命令…')
+                : h(React.Fragment, null,
+                  skillStart
+                    ? h('div', { className: 'tb-slash-group' }, '技能')
+                    : null,
+                  skills.map((item) => {
+                    const index = items.findIndex((entry) => entry.kind === 'skill' && entry.name === item.name);
+                    return h('button', {
+                      key: `skill:${item.name}`,
+                      type: 'button',
+                      className: `tb-slash-item${index === activeIndex ? ' tb-slash-item-on' : ''}`,
+                      onMouseEnter: () => setActiveIndex(index),
+                      onClick: () => applyItem({ ...item, kind: 'skill' }),
+                    },
+                      h('span', { className: 'tb-slash-name' }, `/${item.name}`),
+                      h('span', { className: 'tb-slash-desc' }, item.description || item.whenToUse || ''));
+                  }),
+                  commandStart
+                    ? h('div', { className: 'tb-slash-group' }, '命令（仅描述第一行会执行）')
+                    : null,
+                  commands.map((item) => {
+                    const index = items.findIndex((entry) => entry.kind === 'command' && entry.name === item.name);
+                    return h('button', {
+                      key: `command:${item.name}`,
+                      type: 'button',
+                      className: `tb-slash-item${index === activeIndex ? ' tb-slash-item-on' : ''}`,
+                      onMouseEnter: () => setActiveIndex(index),
+                      onClick: () => applyItem({ ...item, kind: 'command' }),
+                    },
+                      h('span', { className: 'tb-slash-name' }, `/${item.name}`),
+                      h('span', { className: 'tb-slash-desc' }, item.description || item.hint || ''));
+                  }),
+                  items.length === 0
+                    ? h('div', { className: 'tb-slash-empty' }, '没有匹配的技能或命令')
+                    : null))
+          : null);
     }
 
     function Toast({ message }) {
@@ -572,17 +776,45 @@ window.__ModuleLoader__.load({
 
     // ---------- subtasks ----------
 
-    function SubtaskRow({ task, subtask, sessions, activeRun, onMutate, onToast, onOpenSession }) {
+    function SubtaskRow({
+      task, subtask, sessions, projects, taskProject,
+      activeRun, onMutate, onToast, onOpenSession,
+    }) {
       const [title, setTitle] = useState(subtask.title);
+      const [description, setDescription] = useState(subtask.description || '');
       const [confirmDelete, setConfirmDelete] = useState(false);
       const [linkId, setLinkId] = useState('');
+      const [runSessionId, setRunSessionId] = useState('');
       const [busy, setBusy] = useState('');
+      const linkedSessionId = (subtask.sessionIds || [])[0] || '';
+      const effectiveProject = (subtask.projectId && (projects || []).find((item) => item.id === subtask.projectId))
+        || taskProject
+        || null;
+      const projectSessions = sessionsForProject(sessions, effectiveProject);
+      const available = projectSessions.filter((item) => item.id !== linkedSessionId);
+      const linkedInProject = !linkedSessionId || projectSessions.some((item) => item.id === linkedSessionId);
 
       useEffect(() => {
         setTitle(subtask.title);
-      }, [subtask.id, subtask.title]);
+        setDescription(subtask.description || '');
+      }, [subtask.id, subtask.title, subtask.description]);
 
-      const available = sessions.filter((item) => !subtask.sessionIds.includes(item.id));
+      useEffect(() => {
+        setRunSessionId(linkedSessionId);
+      }, [subtask.id, linkedSessionId]);
+
+      const changeProject = async (event) => {
+        const value = event.target.value;
+        const result = await onMutate('subtask.update', {
+          taskId: task.id,
+          subtaskId: subtask.id,
+          projectId: value || null,
+        });
+        if (result.ok) {
+          setRunSessionId('');
+          setLinkId('');
+        }
+      };
 
       const cycleStatus = async () => {
         const next = subtask.status === 'todo' ? 'doing' : subtask.status === 'doing' ? 'done' : 'todo';
@@ -598,6 +830,28 @@ window.__ModuleLoader__.load({
         if (next !== subtask.title) {
           await onMutate('subtask.update', { taskId: task.id, subtaskId: subtask.id, title: next });
         }
+      };
+
+      const saveDescription = async () => {
+        if (description === (subtask.description || '')) return;
+        await onMutate('subtask.update', {
+          taskId: task.id,
+          subtaskId: subtask.id,
+          description,
+        });
+      };
+
+      const persistDraft = async () => {
+        const patch = {};
+        if (title.trim() && title.trim() !== subtask.title) patch.title = title.trim();
+        if (description !== (subtask.description || '')) patch.description = description;
+        if (Object.keys(patch).length === 0) return true;
+        const result = await onMutate('subtask.update', {
+          taskId: task.id,
+          subtaskId: subtask.id,
+          ...patch,
+        });
+        return result.ok;
       };
 
       const remove = async () => {
@@ -633,14 +887,20 @@ window.__ModuleLoader__.load({
       };
 
       const runIn = async (sessionId) => {
-        setBusy(`run:${sessionId}`);
+        const saved = await persistDraft();
+        if (!saved) return;
+        setBusy(sessionId ? `run:${sessionId}` : 'run:new');
         const result = await onMutate('subtask.run', {
           taskId: task.id,
           subtaskId: subtask.id,
-          sessionId,
+          sessionId: sessionId || undefined,
+          createNew: !sessionId,
         });
         setBusy('');
-        if (result.ok) onToast?.(`子任务已在会话中启动`);
+        if (result.ok) {
+          setRunSessionId(sessionId || '');
+          onToast?.(sessionId ? '子任务已在会话中启动' : '子任务已在新会话中启动');
+        }
       };
 
       const stop = async () => {
@@ -681,23 +941,88 @@ window.__ModuleLoader__.load({
             title: '删除子任务',
             'aria-label': '删除子任务',
           }, confirmDelete ? '确认删除' : '×')),
+        h('div', { className: 'tb-subtask-runrow' },
+          h('select', {
+            className: 'tb-select tb-subtask-project',
+            value: subtask.projectId || '',
+            onChange: changeProject,
+            title: '子任务执行项目',
+            'aria-label': '子任务执行项目',
+          },
+            h('option', { value: '' }, '跟随任务项目'),
+            (projects || []).map((item) => h('option', { key: item.id, value: item.id }, item.name))),
+          h(SessionPicker, {
+            sessions: projectSessions,
+            value: runSessionId,
+            onChange: setRunSessionId,
+            includeAuto: true,
+            autoLabel: linkedSessionId ? '新建会话（替换当前关联）' : '新建会话（默认）',
+            disabled: !!linkedSessionId,
+          }),
+          h('button', {
+            className: 'tb-mini tb-mini-play',
+            onClick: () => runIn(runSessionId),
+            disabled: !!activeRun || busy.startsWith('run:') || !linkedInProject,
+            title: linkedInProject ? '运行子任务' : '已绑定的会话不在当前项目目录，请先解除关联',
+          }, h(PlayIcon), '运行')),
+        h('div', { className: 'tb-subtask-desc' },
+          h(SlashMentionTextarea, {
+            rows: 2,
+            value: description,
+            onChange: setDescription,
+            onBlur: saveDescription,
+            placeholder: '子任务描述（可选）；上下文是否携带父任务/其他子任务可在下方勾选；输入 / 可插入技能或命令',
+            projectId: effectiveProject ? effectiveProject.id : undefined,
+            sessionId: runSessionId || (activeRun && activeRun.sessionId) || (subtask.sessionIds || [])[0],
+          })),
+        h('div', { className: 'tb-subtask-context-list' },
+          h('label', { className: 'tb-subtask-context' },
+            h('input', {
+              type: 'checkbox',
+              checked: subtask.includeParentContext === true,
+              onChange: (event) => onMutate('subtask.update', {
+                taskId: task.id,
+                subtaskId: subtask.id,
+                includeParentContext: event.target.checked,
+              }),
+            }),
+            h('span', null, '运行时携带父任务描述与验收标准')),
+          h('label', { className: 'tb-subtask-context' },
+            h('input', {
+              type: 'checkbox',
+              checked: subtask.includeSiblingContext === true,
+              onChange: (event) => onMutate('subtask.update', {
+                taskId: task.id,
+                subtaskId: subtask.id,
+                includeSiblingContext: event.target.checked,
+              }),
+            }),
+            h('span', null, '运行时携带其他子任务（标题与描述）')),
+          h('em', { className: 'tb-subtask-context-note' }, '任务标题和项目始终携带')),
         h('div', { className: 'tb-subtask-sessions' },
           (subtask.sessionIds || []).length === 0
-            ? h('span', { className: 'tb-subtask-empty' }, '还没有关联会话')
+            ? h('span', { className: 'tb-subtask-empty' }, '尚未关联会话；直接运行会新建并关联')
             : subtask.sessionIds.map((sessionId) => {
               const session = sessions.find((item) => item.id === sessionId);
               const running = activeRun && activeRun.sessionId === sessionId;
-              return h('span', { className: 'tb-session-chip', key: sessionId, title: sessionId },
+              const inProject = projectSessions.some((item) => item.id === sessionId);
+              return h('span', {
+                className: `tb-session-chip${inProject ? '' : ' tb-session-chip-out'}`,
+                key: sessionId,
+                title: inProject ? sessionId : `${sessionId}（不在当前项目目录下）`,
+              },
                 h('button', {
                   className: 'tb-session-chip-name',
                   onClick: () => onOpenSession(sessionId),
                 }, session ? sessionName(session) : shortId(sessionId)),
                 h('button', {
                   className: 'tb-session-chip-action',
-                  onClick: () => (running ? stop() : runIn(sessionId)),
-                  title: running ? '停止这一轮' : '在这条会话里运行子任务',
+                  onClick: () => (inProject
+                    ? (running ? stop() : runIn(sessionId))
+                    : onToast?.('这条会话不在当前子任务的项目目录下')),
+                  title: !inProject ? '不在当前项目目录下' : running ? '停止这一轮' : '在这条会话里运行子任务',
                   'aria-label': running ? '停止这一轮' : '运行子任务',
-                  disabled: busy === `run:${sessionId}`,
+                  disabled: !inProject || busy === `run:${sessionId}`,
                 }, running ? h(StopIcon, { size: 10 }) : h(PlayIcon, { size: 10 })),
                 h('button', {
                   className: 'tb-session-chip-remove',
@@ -706,21 +1031,26 @@ window.__ModuleLoader__.load({
                   'aria-label': '解除会话关联',
                 }, '×'));
             }),
-          h('span', { className: 'tb-subtask-link' },
-            available.length
-              ? h(SessionPicker, {
-                sessions: available,
-                value: linkId,
-                onChange: setLinkId,
-                placeholder: '搜索并关联会话…',
-              })
-              : h('span', { className: 'tb-subtask-empty' }, '所有会话都已关联'),
-            available.length
-              ? h('button', { className: 'tb-mini', onClick: link, disabled: !linkId || busy === 'link' }, '关联')
-              : null)));
+          linkedSessionId
+            ? h('span', { className: 'tb-subtask-empty' }, '已绑定会话；解除关联后可重新选择')
+            : h('span', { className: 'tb-subtask-link' },
+              available.length
+                ? h(SessionPicker, {
+                  sessions: available,
+                  value: linkId,
+                  onChange: setLinkId,
+                  placeholder: '仅关联已有会话（不运行）…',
+                })
+                : h('span', { className: 'tb-subtask-empty' }, '当前项目没有可关联的会话'),
+              available.length
+                ? h('button', { className: 'tb-mini', onClick: link, disabled: !linkId || busy === 'link' }, '关联')
+                : null)));
     }
 
-    function SubtaskSection({ task, sessions, runs, onMutate, onToast, onOpenSession }) {
+    function SubtaskSection({
+      task, sessions, runs, projects, taskProject,
+      onMutate, onToast, onOpenSession,
+    }) {
       const [newTitle, setNewTitle] = useState('');
       const subtasks = task.subtasks || [];
       const done = subtasks.filter((item) => item.status === 'done').length;
@@ -754,6 +1084,8 @@ window.__ModuleLoader__.load({
             task,
             subtask,
             sessions,
+            projects,
+            taskProject,
             activeRun: activeRuns.find((run) => run.subtaskId === subtask.id),
             onMutate,
             onToast,
@@ -774,7 +1106,10 @@ window.__ModuleLoader__.load({
 
     // ---------- task drawer ----------
 
-    function TaskDrawer({ task, project, settings, trigger, runs, onClose, onMutate, onToast, onOpenSession, onDeleted }) {
+    function TaskDrawer({
+      task, project, projects, settings, trigger, runs,
+      onClose, onMutate, onToast, onOpenSession, onDeleted, onProjectChanged,
+    }) {
       const sessions = useSessions(true);
       const [title, setTitle] = useState(task.title);
       const [description, setDescription] = useState(task.description || '');
@@ -786,10 +1121,11 @@ window.__ModuleLoader__.load({
       const [confirmDelete, setConfirmDelete] = useState(false);
       const [saving, setSaving] = useState(false);
       const [busy, setBusy] = useState('');
-      const currentSession = sessions.find((item) => item.id === task.threadSessionId);
+      const projectSessions = sessionsForProject(sessions, project);
+      const currentSession = projectSessions.find((item) => item.id === task.threadSessionId);
       const pickerSessions = task.threadSessionId && !currentSession
-        ? [{ id: task.threadSessionId, cwd: '', title: '当前线程会话' }, ...sessions]
-        : sessions;
+        ? [{ id: task.threadSessionId, cwd: '', title: '当前线程会话' }, ...projectSessions]
+        : projectSessions;
 
       const [ruleKind, setRuleKind] = useState(trigger?.rule?.kind || 'daily');
       const [time, setTime] = useState(trigger?.rule?.time || '09:00');
@@ -809,8 +1145,8 @@ window.__ModuleLoader__.load({
       }, [task.id]);
 
       useEffect(() => {
-        setSessionChoice((current) => current || task.threadSessionId || '');
-      }, [task.threadSessionId]);
+        setSessionChoice(task.threadSessionId || '');
+      }, [task.id, task.projectId, task.threadSessionId]);
 
       useEffect(() => {
         if (!trigger) {
@@ -864,6 +1200,16 @@ window.__ModuleLoader__.load({
           sessionId: sessionChoice || null,
         });
         if (result.ok) onToast?.('执行会话已更新');
+      };
+
+      const moveProject = async (projectId) => {
+        if (!projectId || projectId === project.id) return;
+        const target = (projects || []).find((item) => item.id === projectId);
+        const result = await onMutate('task.moveProject', { id: task.id, projectId });
+        if (result.ok) {
+          onProjectChanged?.(projectId);
+          onToast?.(`已移动到项目「${target ? target.name : projectId}」`);
+        }
       };
 
       const start = async () => {
@@ -1030,6 +1376,12 @@ window.__ModuleLoader__.load({
 
             h('section', { className: 'tb-section' },
               h('h3', { className: 'tb-section-title' }, '任务信息'),
+              h(Field, { label: '项目', hint: '移动项目会重置任务编号和线程会话' },
+                h('select', {
+                  className: 'tb-select',
+                  value: project.id,
+                  onChange: (event) => moveProject(event.target.value),
+                }, (projects || []).map((item) => h('option', { key: item.id, value: item.id }, `${item.name}（${item.key}）`)))),
               h(Field, { label: '状态' },
                 h('select', {
                   className: 'tb-select',
@@ -1041,8 +1393,15 @@ window.__ModuleLoader__.load({
                   h('option', { value: 'review' }, '已完成（待验收）'),
                   settings?.splitTerminal ? h('option', { value: 'accepted' }, '已验收') : null,
                   h('option', { value: 'merged' }, '验收合入'))),
-              h(Field, { label: '描述' },
-                h('textarea', { className: 'tb-textarea', rows: 5, value: description, onChange: (event) => setDescription(event.target.value), placeholder: '补充上下文、约束、相关文件…' })),
+              h(Field, { label: '描述', hint: '输入 / 可插入技能或命令' },
+                h(SlashMentionTextarea, {
+                  rows: 5,
+                  value: description,
+                  onChange: setDescription,
+                  placeholder: '补充上下文、约束、相关文件…',
+                  projectId: project.id,
+                  sessionId: task.threadSessionId,
+                })),
               h(Field, { label: '验收标准', hint: '一行一项' },
                 h('textarea', { className: 'tb-textarea', rows: 3, value: acceptance, onChange: (event) => setAcceptance(event.target.value), placeholder: '例如：接口返回 200\n例如：补充单元测试' })),
               h(Field, { label: '标签', hint: '用逗号分隔' },
@@ -1054,6 +1413,8 @@ window.__ModuleLoader__.load({
               task,
               sessions,
               runs,
+              projects,
+              taskProject: project,
               onMutate,
               onToast,
               onOpenSession,
@@ -1151,20 +1512,23 @@ window.__ModuleLoader__.load({
 
     // ---------- modals ----------
 
-    function NewTaskModal({ project, initialStatus, onClose, onCreate }) {
+    function NewTaskModal({ project, projects, initialStatus, onClose, onCreate }) {
       const sessions = useSessions(true);
+      const [projectId, setProjectId] = useState(project?.id || '');
       const [title, setTitle] = useState('');
       const [description, setDescription] = useState('');
       const [acceptance, setAcceptance] = useState('');
       const [labels, setLabels] = useState('');
       const [threadSessionId, setThreadSessionId] = useState('');
       const [busy, setBusy] = useState(false);
+      const selectedProject = (projects || []).find((item) => item.id === projectId) || project;
+      const projectSessions = sessionsForProject(sessions, selectedProject);
 
       const submit = async () => {
         if (!title.trim()) return;
         setBusy(true);
         const ok = await onCreate({
-          projectId: project.id,
+          projectId: selectedProject.id,
           title,
           description,
           acceptance: acceptance.split('\n').map((line) => line.trim()).filter(Boolean),
@@ -1176,18 +1540,34 @@ window.__ModuleLoader__.load({
         if (ok) onClose();
       };
 
-      return h(Modal, { title: '新建任务', subtitle: project ? `${project.name} · ${project.key}` : '', onClose },
+      return h(Modal, { title: '新建任务', subtitle: selectedProject ? `${selectedProject.name} · ${selectedProject.key}` : '', onClose },
+        h(Field, { label: '项目' },
+          h('select', {
+            className: 'tb-select',
+            value: projectId,
+            onChange: (event) => {
+              setProjectId(event.target.value);
+              setThreadSessionId('');
+            },
+          }, (projects || [project]).filter(Boolean).map((item) => h('option', { key: item.id, value: item.id }, `${item.name}（${item.key}）`)))),
         h(Field, { label: '标题' },
           h('input', { className: 'tb-input', value: title, autoFocus: true, onChange: (event) => setTitle(event.target.value), placeholder: '一句话说明要做什么' })),
-        h(Field, { label: '描述' },
-          h('textarea', { className: 'tb-textarea', rows: 4, value: description, onChange: (event) => setDescription(event.target.value), placeholder: '可选：背景、范围、相关文件' })),
+        h(Field, { label: '描述', hint: '输入 / 可插入技能或命令' },
+          h(SlashMentionTextarea, {
+            rows: 4,
+            value: description,
+            onChange: setDescription,
+            placeholder: '可选：背景、范围、相关文件',
+            projectId: selectedProject?.id,
+            sessionId: threadSessionId,
+          })),
         h(Field, { label: '验收标准', hint: '一行一项' },
           h('textarea', { className: 'tb-textarea', rows: 3, value: acceptance, onChange: (event) => setAcceptance(event.target.value), placeholder: '可验证的完成条件' })),
         h(Field, { label: '标签' },
           h('input', { className: 'tb-input', value: labels, onChange: (event) => setLabels(event.target.value), placeholder: '可选，用逗号分隔' })),
         h(Field, { label: '执行会话' },
           h(SessionPicker, {
-            sessions,
+            sessions: projectSessions,
             value: threadSessionId,
             onChange: setThreadSessionId,
             includeAuto: true,
@@ -1330,6 +1710,9 @@ window.__ModuleLoader__.load({
       const tasks = useMemo(() => (data?.tasks || []).filter((task) => task.projectId === project?.id), [data, project?.id]);
       const columns = useMemo(() => columnsFor(data?.settings), [data?.settings]);
       const drawerTask = data?.tasks?.find((task) => task.id === drawerId);
+      const drawerProject = drawerTask
+        ? ((data?.projects || []).find((item) => item.id === drawerTask.projectId) || project)
+        : project;
       const drawerTrigger = drawerTask ? (data?.triggers || []).find((trigger) => trigger.taskId === drawerTask.id) : null;
 
       const counts = useMemo(() => ({
@@ -1375,11 +1758,15 @@ window.__ModuleLoader__.load({
           if (status && status !== 'todo') {
             await mutate('task.move', { id: result.value.id, status });
           }
+          if (result.value.projectId && result.value.projectId !== projectId) {
+            setProjectId(result.value.projectId);
+            saveLocal(PROJECT_KEY, result.value.projectId);
+          }
           setDrawerId(result.value.id);
           toast('任务已创建');
         }
         return result.ok;
-      }, [mutate, toast]);
+      }, [mutate, toast, projectId]);
 
       const createProject = useCallback(async (payload) => {
         const result = await mutate('project.create', payload);
@@ -1516,7 +1903,8 @@ window.__ModuleLoader__.load({
         drawerTask && project
           ? h(TaskDrawer, {
             task: drawerTask,
-            project,
+            project: drawerProject,
+            projects: data.projects || [],
             settings: data.settings,
             trigger: drawerTrigger,
             runs: data.runs || [],
@@ -1525,12 +1913,17 @@ window.__ModuleLoader__.load({
             onToast: toast,
             onOpenSession: openSession,
             onDeleted: () => setDrawerId(null),
+            onProjectChanged: (id) => {
+              setProjectId(id);
+              saveLocal(PROJECT_KEY, id);
+            },
           })
           : null,
 
         modal?.kind === 'task' && project
           ? h(NewTaskModal, {
             project,
+            projects: data.projects || [],
             initialStatus: modal.status || 'todo',
             onClose: () => setModal(null),
             onCreate: createTask,
@@ -1679,6 +2072,8 @@ window.__ModuleLoader__.load({
       .tb-picker-open { border-color: var(--tb-indigo); }
       .tb-picker-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .tb-picker-caret { font-size: 9px; color: var(--dsw-alias-label-secondary); }
+      .tb-picker-disabled { cursor: default; border-color: color-mix(in srgb, var(--tb-indigo) 28%, var(--dsw-alias-border-l2)); background: color-mix(in srgb, var(--tb-indigo) 6%, var(--dsw-alias-bg-layer-2)); }
+      .tb-picker-lock { flex: 0 0 auto; font-size: 9px; font-weight: 650; color: var(--tb-indigo); background: color-mix(in srgb, var(--tb-indigo) 10%, transparent); border-radius: 999px; padding: 1px 5px; }
       .tb-picker-panel { margin-top: 6px; padding: 7px; border: 1px solid color-mix(in srgb, var(--tb-indigo) 26%, var(--dsw-alias-border-l1)); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); box-shadow: 0 10px 24px -18px color-mix(in srgb, #000 40%, transparent); }
       .tb-picker-search { margin-bottom: 6px; min-height: 30px; }
       .tb-picker-list { max-height: 200px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
@@ -1688,6 +2083,20 @@ window.__ModuleLoader__.load({
       .tb-picker-item-title { font-size: 11.5px; font-weight: 600; color: var(--dsw-alias-label-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .tb-picker-item-meta { font-size: 9.5px; color: var(--dsw-alias-label-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .tb-picker-empty { padding: 8px; font-size: 11px; color: var(--dsw-alias-label-secondary); }
+
+      .tb-slash-editor { position: relative; }
+      .tb-slash-menu { margin-top: 6px; padding: 6px; border: 1px solid color-mix(in srgb, var(--tb-indigo) 24%, var(--dsw-alias-border-l1)); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); box-shadow: 0 12px 26px -20px color-mix(in srgb, #000 45%, transparent); max-height: 260px; overflow-y: auto; }
+      .tb-slash-group { padding: 4px 6px 3px; font-size: 9px; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; color: var(--dsw-alias-label-secondary); }
+      .tb-slash-item { width: 100%; display: flex; flex-direction: column; gap: 1px; text-align: left; font: inherit; cursor: pointer; border: 0; background: transparent; border-radius: 7px; padding: 5px 7px; }
+      .tb-slash-item:hover, .tb-slash-item-on { background: color-mix(in srgb, var(--tb-indigo) 10%, transparent); }
+      .tb-slash-name { font-size: 11.5px; font-weight: 650; color: color-mix(in srgb, var(--tb-indigo) 78%, var(--dsw-alias-label-primary)); }
+      .tb-slash-desc { font-size: 9.5px; color: var(--dsw-alias-label-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .tb-slash-empty { padding: 8px; font-size: 11px; color: var(--dsw-alias-label-secondary); }
+      .tb-subtask-desc { margin-top: 6px; padding-left: 26px; }
+      .tb-subtask-context-list { display: flex; flex-direction: column; gap: 4px; margin-top: 5px; padding-left: 26px; }
+      .tb-subtask-context { display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--dsw-alias-label-secondary); }
+      .tb-subtask-context input { width: 13px; height: 13px; accent-color: var(--tb-indigo); }
+      .tb-subtask-context-note { font-style: normal; font-size: 9.5px; opacity: .75; }
 
       .tb-drawer-backdrop { position: fixed; inset: 0; z-index: 60; background: color-mix(in srgb, #000 30%, transparent); display: flex; justify-content: flex-end; }
       .tb-drawer { width: min(540px, 94vw); height: 100%; background: var(--dsw-alias-bg-base); border-left: 1px solid var(--dsw-alias-border-l2); box-shadow: -8px 0 30px color-mix(in srgb, #000 18%, transparent); display: flex; flex-direction: column; min-height: 0; }
@@ -1920,6 +2329,10 @@ window.__ModuleLoader__.load({
       .tb-subtask-title:focus { outline: none; border-color: var(--tb-indigo); background: var(--dsw-alias-bg-layer-1); }
       .tb-subtask-title-done { color: var(--dsw-alias-label-secondary); text-decoration: line-through; }
       .tb-subtask-tag { flex: 0 0 auto; font-size: 9.5px; font-weight: 600; color: var(--tb-sub-accent); background: color-mix(in srgb, var(--tb-sub-accent) 10%, transparent); border-radius: 999px; padding: 1px 6px; }
+      .tb-subtask-runrow { display: flex; align-items: flex-start; gap: 6px; margin-top: 6px; padding-left: 26px; }
+      .tb-subtask-runrow .tb-picker { flex: 1; min-width: 0; }
+      .tb-subtask-runrow .tb-mini { flex: 0 0 auto; }
+      .tb-subtask-runrow .tb-subtask-project { flex: 0 0 96px; width: 96px; min-height: 29px; height: 29px; font-size: 10px; padding: 0 4px; }
       .tb-subtask-delete { flex: 0 0 auto; font: inherit; font-size: 10px; cursor: pointer; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); padding: 2px 4px; border-radius: 5px; }
       .tb-subtask-delete:hover { color: var(--tb-rose); background: color-mix(in srgb, var(--tb-rose) 9%, transparent); }
       .tb-subtask-sessions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 6px; padding-left: 26px; }
@@ -1930,6 +2343,7 @@ window.__ModuleLoader__.load({
       .tb-session-chip-action, .tb-session-chip-remove { font: inherit; font-size: 10px; cursor: pointer; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); padding: 2px 4px; display: inline-flex; align-items: center; }
       .tb-session-chip-action:hover { color: var(--tb-emerald); }
       .tb-session-chip-remove:hover { color: var(--tb-rose); }
+      .tb-session-chip-out { opacity: .58; border-style: dashed; }
       .tb-subtask-link { flex: 1 1 100%; display: inline-flex; align-items: flex-start; gap: 4px; margin-left: 0; }
       .tb-subtask-link .tb-picker { flex: 1; }
       .tb-subtask-select { height: 25px; min-height: 25px; max-width: 190px; font-size: 10px; padding: 0 5px; }
